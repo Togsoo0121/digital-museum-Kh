@@ -50,8 +50,8 @@ npm run build    # production build (dist/)
 
 1. Cloudinary → Settings → **API Keys** хэсгээс API Key, API Secret-ийг авна.
 2. Vercel → Project → Settings → **Environment Variables** хэсэгт
-   `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (сонголтоор
-   `CLOUDINARY_CLOUD_NAME`) нэмээд дахин deploy хийнэ.
+   `CLOUDINARY_URL` (`cloudinary://<api_key>:<api_secret>@dsg5ey8do`) эсвэл
+   `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` нэмээд дахин deploy хийнэ.
 3. Админаас нэг зураг байршуулж ажиллаж байгааг шалгана.
 4. Cloudinary → Settings → **Upload** → Upload presets хэсгээс `museum_upload`
    (Unsigned) preset-ийг устгана эсвэл *Signed* болгоно.

@@ -1,7 +1,7 @@
 // Cloudinary-д файл байршуулах гарын үсгийг зөвхөн админд олгоно.
-// Vercel → Settings → Environment Variables:
-//   CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET (заавал)
-//   CLOUDINARY_CLOUD_NAME (сонголтоор, анхдагч: dsg5ey8do)
+// Vercel → Settings → Environment Variables (аль нэгийг нь):
+//   CLOUDINARY_URL = cloudinary://<api_key>:<api_secret>@<cloud_name>
+//   эсвэл CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET (+ CLOUDINARY_CLOUD_NAME)
 import crypto from "node:crypto";
 
 const FIREBASE_API_KEY =
@@ -10,6 +10,29 @@ const FIREBASE_DATABASE_URL =
   process.env.FIREBASE_DATABASE_URL ||
   "https://khentii-museum-app-default-rtdb.asia-southeast1.firebasedatabase.app";
 const UPLOAD_FOLDER = "khentii-museum";
+
+function readCloudinaryConfig() {
+  const fromUrl = {};
+  const raw = (process.env.CLOUDINARY_URL || "").trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "cloudinary:") {
+        fromUrl.apiKey = decodeURIComponent(parsed.username);
+        fromUrl.apiSecret = decodeURIComponent(parsed.password);
+        fromUrl.cloudName = parsed.hostname;
+      }
+    } catch {
+      // буруу форматтай бол доорх тусдаа хувьсагчдыг ашиглана
+    }
+  }
+  return {
+    apiKey: process.env.CLOUDINARY_API_KEY || fromUrl.apiKey,
+    apiSecret: process.env.CLOUDINARY_API_SECRET || fromUrl.apiSecret,
+    cloudName:
+      process.env.CLOUDINARY_CLOUD_NAME || fromUrl.cloudName || "dsg5ey8do",
+  };
+}
 
 function send(res, status, body) {
   res.setHeader("Cache-Control", "no-store");
@@ -21,9 +44,7 @@ function send(res, status, body) {
 export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "method_not_allowed" });
 
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "dsg5ey8do";
+  const { apiKey, apiSecret, cloudName } = readCloudinaryConfig();
   if (!apiKey || !apiSecret) return send(res, 501, { error: "not_configured" });
 
   const header = req.headers.authorization || "";
