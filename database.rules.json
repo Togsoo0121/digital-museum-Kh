@@ -1,0 +1,33 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "museumData": {
+      ".read": true,
+      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+    },
+
+    "admins": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "ticketOrders": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$orderId": {
+        ".read": true,
+        ".write": "(auth != null && root.child('admins').child(auth.uid).val() === true) || (!data.exists() && $orderId.length >= 20 && newData.child('paymentStatus').val() === 'pending' && newData.child('status').val() === 'pending')",
+        ".validate": "newData.hasChildren(['id', 'name', 'phone', 'date', 'quantity', 'createdAt']) && newData.child('id').val() === $orderId && newData.child('name').isString() && newData.child('name').val().length <= 120 && newData.child('phone').isString() && newData.child('phone').val().length <= 40 && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1 && newData.child('quantity').val() <= 50"
+      }
+    },
+
+    "adminNotifications": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
+      "$notificationId": {
+        ".write": "(auth != null && root.child('admins').child(auth.uid).val() === true) || (!data.exists() && newData.child('read').val() === false)"
+      }
+    }
+  }
+}

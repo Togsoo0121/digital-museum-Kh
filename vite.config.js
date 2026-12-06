@@ -5,6 +5,5 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: "0.0.0.0",
-    allowedHosts: ["mkd866-5173.csb.app"],
   },
 });
