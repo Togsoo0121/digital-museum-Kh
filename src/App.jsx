@@ -2232,6 +2232,7 @@ export default function App() {
         setPassword={setPassword}
         loginWithRole={loginWithRole}
         logout={logout}
+        saveData={saveData}
         saving={saving}
         uploading={uploading}
         dbStatus={dbStatus}
@@ -4136,6 +4137,7 @@ function AdminPage(props) {
     setPassword,
     loginWithRole,
     logout,
+    saveData,
     saving,
     uploading,
     dbStatus,
@@ -4645,7 +4647,7 @@ function AdminPage(props) {
             {data.floors.map((floor, floorIndex) => (
               <div
                 className="adminBlock floorEditor"
-                key={`${floor.name}-${floorIndex}`}
+                key={`floor-${floorIndex}`}
               >
                 <div className="adminBlockHead">
                   <div>
@@ -5130,7 +5132,7 @@ function AdminPage(props) {
               </button>
             </div>
             {safeArray(data.educationPrograms).map((program, index) => (
-              <div className="listEditor" key={`${program.title}-${index}`}>
+              <div className="listEditor" key={`program-${index}`}>
                 <div className="formGrid">
                   <TextField
                     label="Гарчиг"
@@ -5531,7 +5533,7 @@ function AdminPage(props) {
               </button>
             </div>
             {safeArray(data.timelineSlides).map((slide, index) => (
-              <div className="listEditor" key={`${slide.year}-${index}`}>
+              <div className="listEditor" key={`slide-${index}`}>
                 <div className="formGrid">
                   <TextField
                     label="Он / огноо"
@@ -5647,7 +5649,7 @@ function AdminPage(props) {
               </button>
             </div>
             {safeArray(data.arVrItems).map((item, index) => (
-              <div className="listEditor" key={`${item.title}-${index}`}>
+              <div className="listEditor" key={`arvr-${index}`}>
                 <div className="formGrid">
                   <TextField
                     label="Гарчиг"
@@ -5742,7 +5744,7 @@ function AdminPage(props) {
               </button>
             </div>
             {safeArray(data.news).map((item, index) => (
-              <div className="listEditor" key={`${item.title}-${index}`}>
+              <div className="listEditor" key={`news-${index}`}>
                 <TextField
                   label="Гарчиг"
                   value={item.title}
