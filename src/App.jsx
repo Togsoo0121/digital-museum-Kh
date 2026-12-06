@@ -441,6 +441,112 @@ function createId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+// Cloudinary-ийн үнэгүй багцын хязгаар: зураг, PDF 10 MB, видео 100 MB.
+const CLOUDINARY_FILE_LIMIT = 10 * 1024 * 1024;
+const CLOUDINARY_VIDEO_LIMIT = 100 * 1024 * 1024;
+const CHUNK_SIZE = 6 * 1024 * 1024;
+const IMAGE_TARGET_BYTES = 9 * 1024 * 1024;
+
+function formatBytes(bytes = 0) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function translateUploadError(message = "") {
+  if (!message) return "";
+  const tooLarge = message.match(/Got (\d+)\. Maximum is (\d+)/);
+  if (tooLarge) {
+    return `Файл хэт том байна (${formatBytes(
+      Number(tooLarge[1])
+    )}). Дээд хэмжээ ${formatBytes(Number(tooLarge[2]))}.`;
+  }
+  return message;
+}
+
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = (error) => {
+      URL.revokeObjectURL(url);
+      reject(error);
+    };
+    image.src = url;
+  });
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
+// Зургийг 9 MB-аас бага болтол хэмжээ, чанарыг нь бага багаар бууруулна.
+// GIF, SVG болон аль хэдийн жижиг зургийг хөндөхгүй.
+async function shrinkImage(file) {
+  const skip = ["image/gif", "image/svg+xml"];
+  if (skip.includes(file.type) || file.size <= IMAGE_TARGET_BYTES) return file;
+  try {
+    const image = await loadImage(file);
+    const outputType = file.type === "image/png" ? "image/webp" : "image/jpeg";
+    let maxSide = 4096;
+    let quality = 0.9;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(image.width * scale);
+      canvas.height = Math.round(image.height * scale);
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      const blob = await canvasToBlob(canvas, outputType, quality);
+      if (blob && blob.size <= IMAGE_TARGET_BYTES) {
+        const extension = outputType === "image/webp" ? "webp" : "jpg";
+        const name = file.name.replace(/\.[^.]+$/, "") + `.${extension}`;
+        return new File([blob], name, { type: outputType });
+      }
+      if (quality > 0.72) quality -= 0.08;
+      else maxSide = Math.round(maxSide * 0.8);
+    }
+  } catch (error) {
+    console.error("Image shrink failed:", error);
+  }
+  return file;
+}
+
+async function uploadOnce(endpoint, file, fields) {
+  const formData = new FormData();
+  formData.append("file", file);
+  Object.entries(fields).forEach(([key, value]) => formData.append(key, value));
+  const response = await fetch(endpoint, { method: "POST", body: formData });
+  const data = await response.json().catch(() => ({}));
+  return { ok: response.ok, data };
+}
+
+// Том файлыг 6 MB-аар хувааж дараалан илгээнэ (Cloudinary chunked upload).
+async function uploadInChunks(endpoint, file, fields, onProgress) {
+  const uploadId = `museum-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let last = { ok: false, data: {} };
+  for (let start = 0; start < file.size; start += CHUNK_SIZE) {
+    const end = Math.min(start + CHUNK_SIZE, file.size);
+    const formData = new FormData();
+    formData.append("file", file.slice(start, end), file.name);
+    Object.entries(fields).forEach(([key, value]) => formData.append(key, value));
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "X-Unique-Upload-Id": uploadId,
+        "Content-Range": `bytes ${start}-${end - 1}/${file.size}`,
+      },
+      body: formData,
+    });
+    const data = await response.json().catch(() => ({}));
+    last = { ok: response.ok, data };
+    if (!response.ok) return last;
+    onProgress?.(Math.round((end / file.size) * 100));
+  }
+  return last;
+}
+
 // Захиалгын дугаар таамаглахад хэцүү байх ёстой: зочин зөвхөн өөрийн
 // холбоосоор захиалгаа харна.
 function createOrderId() {
@@ -1555,10 +1661,36 @@ export default function App() {
   const uploadToCloudinary = async (file, type = "image") => {
     if (!file) return null;
     const allowedTypes = ["image", "video", "raw", "auto"];
-    const resourceType = allowedTypes.includes(type) ? type : "auto";
+    let resourceType = allowedTypes.includes(type) ? type : "auto";
+    if (resourceType === "image" && file.type.startsWith("video/")) {
+      resourceType = "video";
+    }
     setUploading(file.name);
 
     try {
+      // Том зургийг хөтөч дээр нь багасгаж, Cloudinary-ийн хязгаарт багтаана.
+      let uploadFile = file;
+      if (file.type.startsWith("image/")) {
+        setUploading(`${file.name} — зургийг багасгаж байна...`);
+        uploadFile = await shrinkImage(file);
+        setUploading(file.name);
+      }
+      const limit = file.type.startsWith("video/")
+        ? CLOUDINARY_VIDEO_LIMIT
+        : CLOUDINARY_FILE_LIMIT;
+      if (uploadFile.size > limit) {
+        setDbError(
+          file.type.startsWith("video/")
+            ? `Видео ${formatBytes(uploadFile.size)} байна. ${formatBytes(
+                limit
+              )}-аас ихгүй байх ёстой. Том видеог YouTube-д байршуулаад холбоосоор нь нэмнэ үү.`
+            : `Файл ${formatBytes(uploadFile.size)} байна. ${formatBytes(
+                limit
+              )}-аас ихгүй байх ёстой. PDF-ийг шахаж (жишээ нь ilovepdf.com) эсвэл хэд хэдэн хэсэгт хувааж байршуулна уу.`
+        );
+        return null;
+      }
+
       const signed = await getUploadSignature();
       if (!signed.ok && signed.reason !== "not_configured") {
         setDbError(
@@ -1568,34 +1700,38 @@ export default function App() {
         );
         return null;
       }
-      const formData = new FormData();
-      formData.append("file", file);
+      const fields = {};
       let cloudName = CLOUD_NAME;
       if (signed.ok) {
         cloudName = signed.cloudName || CLOUD_NAME;
-        formData.append("api_key", signed.apiKey);
-        formData.append("timestamp", String(signed.timestamp));
-        formData.append("signature", signed.signature);
-        formData.append("folder", signed.folder);
+        fields.api_key = signed.apiKey;
+        fields.timestamp = String(signed.timestamp);
+        fields.signature = signed.signature;
+        fields.folder = signed.folder;
       } else {
         console.warn(
           "Cloudinary signed upload тохируулагдаагүй тул unsigned preset ашиглалаа."
         );
-        formData.append("upload_preset", UPLOAD_PRESET);
+        fields.upload_preset = UPLOAD_PRESET;
       }
-      const res = await fetch(
-        `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`,
-        { method: "POST", body: formData }
-      );
-      const result = await res.json();
-      if (!res.ok || !result.secure_url) {
-        setDbError(result.error?.message || "Файл байршуулж чадсангүй.");
+      const endpoint = `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`;
+      const result =
+        uploadFile.size > CHUNK_SIZE
+          ? await uploadInChunks(endpoint, uploadFile, fields, (percent) =>
+              setUploading(`${file.name} — ${percent}%`)
+            )
+          : await uploadOnce(endpoint, uploadFile, fields);
+      if (!result.ok || !result.data?.secure_url) {
+        setDbError(
+          translateUploadError(result.data?.error?.message) ||
+            "Файл байршуулж чадсангүй."
+        );
         return null;
       }
-      return result.secure_url;
+      return result.data.secure_url;
     } catch (error) {
       console.error(error);
-      setDbError("Upload холболтын алдаа гарлаа.");
+      setDbError("Байршуулах үед холболтын алдаа гарлаа. Дахин оролдоно уу.");
       return null;
     } finally {
       setUploading("");
