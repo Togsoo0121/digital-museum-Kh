@@ -1417,9 +1417,9 @@ export default function App() {
   // Хуучин хувилбарт museumData дотор хадгалагдсан захиалгыг (олон нийтэд
   // харагддаг байсан) админ нэвтрэх үед тусдаа хаалттай зам руу шилжүүлнэ.
   useEffect(() => {
-    const legacyOrders = safeArray(data.ticketRequests).filter(
-      (order) => order.source !== "local"
-    );
+    // source: "local" гэсэн захиалга ч museumData-д ил хадгалагдсан байж
+    // болох тул бүгдийг нь шилжүүлнэ.
+    const legacyOrders = safeArray(data.ticketRequests);
     const legacyNotifications = safeArray(data.notifications);
     if (!adminLoggedIn || (!legacyOrders.length && !legacyNotifications.length)) {
       return;
