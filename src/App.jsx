@@ -392,16 +392,33 @@ function mediaList(value) {
     .filter(Boolean);
 }
 
+// Зөвхөн http(s) болон сайтын дотоод холбоосыг зөвшөөрнө
+// (javascript:, data: зэрэг аюултай холбоосыг хаана).
+function safeUrl(value = "") {
+  const url = String(value || "").trim();
+  if (!url) return "";
+  if (url.startsWith("/") && !url.startsWith("//")) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.href
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 function normalizeFileItem(item = {}) {
   if (typeof item === "string") {
+    const url = safeUrl(item);
     return {
       id: stableHash(item),
       title: item.split("/").pop() || "Файл",
-      url: item,
-      type: fileTypeFromUrl(item),
+      url,
+      type: fileTypeFromUrl(url),
     };
   }
-  const url = textValue(item.url || item.src || item.file);
+  const url = safeUrl(textValue(item.url || item.src || item.file));
   return {
     id: textValue(item.id, stableHash(`${item.title || ""}-${url}`)),
     title: textValue(item.title, url.split("/").pop() || "Файл"),
@@ -1482,15 +1499,15 @@ export default function App() {
 
   const saveData = async (newData, options = {}) => {
     const fixed = safeData(newData);
-    setData(fixed);
-    writeLocalData(fixed);
+    const {
+      ticketRequests: _orders,
+      notifications: _notifications,
+      ...publicData
+    } = fixed;
+    setData({ ...fixed, ticketRequests: safeArray(data.ticketRequests) });
+    writeLocalData(publicData);
     setSaving(true);
     try {
-      const {
-        ticketRequests: _orders,
-        notifications: _notifications,
-        ...publicData
-      } = fixed;
       await set(ref(db, "museumData"), publicData);
       setDbStatus(
         "Өөрчлөлт Firebase database болон local fallback руу хадгалагдлаа."
@@ -1512,16 +1529,62 @@ export default function App() {
     }
   };
 
+  // Админ нэвтэрсэн эсэхийг серверээр шалгуулж, Cloudinary-ийн гарын
+  // үсэгтэй байршуулалт хийнэ. Сервер тохируулагдаагүй (501) үед л хуучин
+  // unsigned preset-ийг түр ашиглана.
+  const getUploadSignature = async () => {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, reason: "auth" };
+    try {
+      const idToken = await user.getIdToken();
+      const response = await fetch("/api/cloudinary-sign", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (response.status === 501 || response.status === 404) {
+        return { ok: false, reason: "not_configured" };
+      }
+      if (!response.ok) return { ok: false, reason: "forbidden" };
+      return { ok: true, ...(await response.json()) };
+    } catch (error) {
+      console.error("Upload signature failed:", error);
+      return { ok: false, reason: "network" };
+    }
+  };
+
   const uploadToCloudinary = async (file, type = "image") => {
     if (!file) return null;
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("upload_preset", UPLOAD_PRESET);
+    const allowedTypes = ["image", "video", "raw", "auto"];
+    const resourceType = allowedTypes.includes(type) ? type : "auto";
     setUploading(file.name);
 
     try {
+      const signed = await getUploadSignature();
+      if (!signed.ok && signed.reason !== "not_configured") {
+        setDbError(
+          signed.reason === "forbidden" || signed.reason === "auth"
+            ? "Файл байршуулах эрхгүй байна. Админаар дахин нэвтэрнэ үү."
+            : "Байршуулах сервертэй холбогдож чадсангүй."
+        );
+        return null;
+      }
+      const formData = new FormData();
+      formData.append("file", file);
+      let cloudName = CLOUD_NAME;
+      if (signed.ok) {
+        cloudName = signed.cloudName || CLOUD_NAME;
+        formData.append("api_key", signed.apiKey);
+        formData.append("timestamp", String(signed.timestamp));
+        formData.append("signature", signed.signature);
+        formData.append("folder", signed.folder);
+      } else {
+        console.warn(
+          "Cloudinary signed upload тохируулагдаагүй тул unsigned preset ашиглалаа."
+        );
+        formData.append("upload_preset", UPLOAD_PRESET);
+      }
       const res = await fetch(
-        `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${type}/upload`,
+        `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`,
         { method: "POST", body: formData }
       );
       const result = await res.json();
@@ -3315,7 +3378,8 @@ function ArVrCard({ item, index }) {
                 if (model3d) {
                   requestFullscreen(mediaId);
                 } else {
-                  window.open(openUrl, "_blank", "noopener,noreferrer");
+                  const target = safeUrl(openUrl);
+                  if (target) window.open(target, "_blank", "noopener,noreferrer");
                 }
               }}
             >

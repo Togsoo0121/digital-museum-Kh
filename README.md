@@ -44,7 +44,22 @@ npm run build    # production build (dist/)
 > Authentication → Settings хэсгээс шинэ хэрэглэгч өөрөө бүртгүүлэх
 > боломжийг хаахыг зөвлөж байна.
 
-### 3. Хуучин захиалгын шилжүүлэг
+### 3. Cloudinary-ийн гарын үсэгтэй байршуулалт
+
+Файл байршуулалтыг зөвхөн нэвтэрсэн админд зөвшөөрөхийн тулд:
+
+1. Cloudinary → Settings → **API Keys** хэсгээс API Key, API Secret-ийг авна.
+2. Vercel → Project → Settings → **Environment Variables** хэсэгт
+   `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (сонголтоор
+   `CLOUDINARY_CLOUD_NAME`) нэмээд дахин deploy хийнэ.
+3. Админаас нэг зураг байршуулж ажиллаж байгааг шалгана.
+4. Cloudinary → Settings → **Upload** → Upload presets хэсгээс `museum_upload`
+   (Unsigned) preset-ийг устгана эсвэл *Signed* болгоно.
+
+Орчны хувьсагч тохируулагдаагүй үед сайт хуучин unsigned preset-ээр түр
+ажиллана.
+
+### 4. Хуучин захиалгын шилжүүлэг
 
 Өмнөх хувилбарт тасалбарын захиалга `museumData/ticketRequests` дотор (олон
 нийтэд харагдахаар) хадгалагддаг байсан. Шинэ дүрэм нийтэлсний дараа админ
@@ -74,5 +89,6 @@ src/firebase.js            Firebase тохиргоо
 src/services/qpayService.js  QPay-ийн бэлдэц
 utils/qrCode.js            QR кодын зураг үүсгэх
 database.rules.json        Firebase Realtime Database-ийн дүрэм
-vercel.json                SPA чиглүүлэлт, кэш, аюулгүй байдлын header
+api/cloudinary-sign.js     Админд Cloudinary байршуулалтын гарын үсэг олгох
+vercel.json                SPA чиглүүлэлт, кэш, CSP болон аюулгүй байдлын header
 ```
