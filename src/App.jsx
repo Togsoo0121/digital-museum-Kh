@@ -4,7 +4,7 @@ import { db, auth } from "./firebase";
 import { createQPayInvoice } from "./services/qpayService.js";
 import { qrSvgDataUrl } from "../utils/qrCode.js";
 
-import { onValue, ref, set } from "firebase/database";
+import { get, onValue, ref, set, update } from "firebase/database";
 
 import {
   onAuthStateChanged,
@@ -18,6 +18,7 @@ import {
   BookOpen,
   Building2,
   CalendarCheck,
+  CircleCheck as CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -61,71 +62,23 @@ const CLOUD_NAME = "dsg5ey8do";
 const UPLOAD_PRESET = "museum_upload";
 const LOCAL_DATA_KEY = "khentiiMuseumDataFallback";
 const LOCAL_TICKET_KEY = "khentiiMuseumTicketRequests";
-const AUTH_ROLE_KEY = "khentiiMuseumAuthRole";
+const LEGACY_AUTH_ROLE_KEY = "khentiiMuseumAuthRole";
+const LEGACY_SLOGAN = "Virtual Museum Platform";
+const DEFAULT_SLOGAN = "Цахим музей";
+const MODEL_VIEWER_SRC =
+  "https://unpkg.com/@google/model-viewer@4.0.0/dist/model-viewer.min.js";
 
 const museumImages = {
-  hero: "/hero-bg.png",
-  halls:
-    "https://images.unsplash.com/photo-1554907984-15263bfd63bd?auto=format&fit=crop&w=1800&q=85",
+  hero: "/hero-bg.jpg",
+  halls: "/hero-bg.jpg",
   artifact:
     "https://images.unsplash.com/photo-1577083552431-6e5fd01aa342?auto=format&fit=crop&w=1400&q=85",
   gallery:
     "https://images.unsplash.com/photo-1582555172866-f73bb12a2ab3?auto=format&fit=crop&w=1400&q=85",
   education:
     "https://images.unsplash.com/photo-1524178232363-1fb2b075b655?auto=format&fit=crop&w=1800&q=85",
-  vr: "/hero-bg.png",
+  vr: "/hero-bg.jpg",
 };
-
-const demoArVrItems = [
-  {
-    title: "AMNH: Говийн олдворын 360 VR аялал",
-    type: "YouTube 360 видео",
-    desc: "Америкийн Байгалийн түүхийн музейн Говийн чулуужсан олдвор, судалгааны сан хөмрөгийг 360 VR хэлбэрээр танилцуулсан сургалтын демо.",
-    url: "https://www.youtube.com/watch?v=HDdqd8c_-hY",
-    fallbackVideo: "",
-    thumbnail: "https://img.youtube.com/vi/HDdqd8c_-hY/hqdefault.jpg",
-  },
-  {
-    title: "Florida Museum: Fossil Hall 360",
-    type: "YouTube 360 видео",
-    desc: "Флоридагийн Байгалийн түүхийн музейн чулуужсан олдворын танхимын виртуал аялал. VR/AR үзмэр хуудсын YouTube embed болон төхөөрөмжөөр нээх урсгалыг шалгахад тохиромжтой.",
-    url: "https://www.youtube.com/watch?v=gPfX1ASO3nQ",
-    fallbackVideo: "",
-    thumbnail: "https://img.youtube.com/vi/gPfX1ASO3nQ/hqdefault.jpg",
-  },
-  {
-    title: "Huntington: VR музейн 360 аялал",
-    type: "YouTube 360 видео",
-    desc: "Huntington Library, Art Museum and Botanical Gardens-ийн музейн орчны 4K 360 VR аялал. Хэрэглэгч YouTube/VR төхөөрөмжөөр нээж турших боломжтой.",
-    url: "https://www.youtube.com/watch?v=GcGnhTci5Wc",
-    fallbackVideo: "",
-    thumbnail: "https://img.youtube.com/vi/GcGnhTci5Wc/hqdefault.jpg",
-  },
-  {
-    title: "Mongol Sword",
-    type: "AR GLB model",
-    desc: "Монгол илдний demo 3D загвар. GLB model viewer дээр auto-rotate, camera controls, fullscreen болон AR view товчоор туршина.",
-    url: "/models/mongol-sword.glb",
-    fallbackVideo: "",
-    thumbnail: museumImages.vr,
-  },
-  {
-    title: "Horse Statue",
-    type: "AR GLB model",
-    desc: "Морин хөшөөний demo 3D загвар. Танхимын AR үзмэрийн урсгалыг Meta Quest, Pico болон mobile browser дээр шалгахад зориулав.",
-    url: "/models/horse-statue.glb",
-    fallbackVideo: "",
-    thumbnail: museumImages.vr,
-  },
-  {
-    title: "Warrior Helmet",
-    type: "AR GLB model",
-    desc: "Дайчны дуулганы demo 3D загвар. Эргүүлэх, ойртуулах, fullscreen болон AR view туршилтын үндсэн үзмэр.",
-    url: "/models/warrior-helmet.glb",
-    fallbackVideo: "",
-    thumbnail: museumImages.vr,
-  },
-];
 
 const emptyMedia = {
   images: [],
@@ -137,14 +90,14 @@ const emptyMedia = {
 
 const defaultData = {
   museumName: "Хэнтий аймгийн музей",
-  slogan: "Virtual Museum Platform",
+  slogan: DEFAULT_SLOGAN,
   logo: "",
   logoBg: "#c48a2c",
   loader: {
     enabled: true,
     text: "Хэнтий аймгийн музей",
     subText: "Түүх • Соёл • Боловсрол",
-    image: "/hero-bg.png",
+    image: "/hero-bg.jpg",
     video: "",
   },
   heroTitle: "Хэнтий аймгийн музей",
@@ -401,7 +354,7 @@ const defaultData = {
       videos: [],
     },
   ],
-  arVrItems: demoArVrItems,
+  arVrItems: [],
   news: [
     {
       title: "Боловсролын аяллын хүсэлтийг цахимаар авна",
@@ -469,6 +422,17 @@ function fileTypeFromUrl(url = "") {
 function createId() {
   if (window.crypto?.randomUUID) return window.crypto.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+// Захиалгын дугаар таамаглахад хэцүү байх ёстой: зочин зөвхөн өөрийн
+// холбоосоор захиалгаа харна.
+function createOrderId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) {
+    return crypto.randomUUID().replace(/-/g, "");
+  }
+  return `${Date.now().toString(36)}${Math.random()
+    .toString(36)
+    .slice(2)}${Math.random().toString(36).slice(2)}`;
 }
 
 function readLocalTickets() {
@@ -614,6 +578,16 @@ function printQrCode(url, title) {
     printWindow.focus();
     printWindow.print();
   };
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function paymentStatusLabel(status) {
@@ -855,13 +829,35 @@ function normalizeArVr(item = {}) {
   };
 }
 
-function mergeDemoArVrItems(items = []) {
-  const normalized = safeArray(items).map(normalizeArVr);
-  const knownUrls = new Set(normalized.map((item) => item.url).filter(Boolean));
-  const missingDemos = demoArVrItems
-    .filter((item) => !knownUrls.has(item.url))
-    .map(normalizeArVr);
-  return [...normalized, ...missingDemos];
+// Хөгжүүлэлтийн үед туршилтаар нэмсэн гадаадын/жишээ медиа. Эдгээр нь өмнөх
+// хувилбарт Firebase руу автоматаар хадгалагдсан байж болох тул олон нийтийн
+// хуудсанд харуулахгүй.
+const PLACEHOLDER_MEDIA_HOSTS = [
+  "modelviewer.dev/shared-assets",
+  "HDdqd8c_-hY",
+  "gPfX1ASO3nQ",
+  "GcGnhTci5Wc",
+  "/models/mongol-sword.glb",
+  "/models/horse-statue.glb",
+  "/models/warrior-helmet.glb",
+];
+
+// Admin-ээс дутуу оруулсан (жишээ нь 1–2 үсэгтэй нэр эсвэл жишээ загвар)
+// үзмэрийг олон нийтийн хуудсанд харуулахгүй.
+function isPublicArVrItem(item = {}) {
+  const title = textValue(item.title).trim();
+  const url = textValue(item.url);
+  if (title.length < 3) return false;
+  if (!url && !textValue(item.fallbackVideo)) return false;
+  return !PLACEHOLDER_MEDIA_HOSTS.some((host) => url.includes(host));
+}
+
+function cleanArVrItems(items = []) {
+  return safeArray(items).map(normalizeArVr);
+}
+
+function isPlaceholderPhone(value = "") {
+  return !/[1-9]/.test(String(value));
 }
 
 function normalizeSeo(seo = {}) {
@@ -1133,7 +1129,10 @@ function safeData(saved) {
     ...defaultData,
     ...source,
     museumName: textValue(source.museumName, defaultData.museumName),
-    slogan: textValue(source.slogan, defaultData.slogan),
+    slogan:
+      textValue(source.slogan) === LEGACY_SLOGAN
+        ? DEFAULT_SLOGAN
+        : textValue(source.slogan, defaultData.slogan),
     logo: textValue(source.logo),
     logoBg: textValue(source.logoBg, defaultData.logoBg),
     heroTitle: textValue(source.heroTitle, defaultData.heroTitle),
@@ -1199,7 +1198,7 @@ function safeData(saved) {
         : defaultData.educationPrograms,
     arVrItems:
       hasSaved && Array.isArray(source.arVrItems)
-        ? mergeDemoArVrItems(source.arVrItems)
+        ? cleanArVrItems(source.arVrItems)
         : defaultData.arVrItems,
     news: hasSaved
       ? safeArray(source.news).map((item) => ({
@@ -1219,8 +1218,12 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [authUser, setAuthUser] = useState(null);
-  const [userLoggedIn, setUserLoggedIn] = useState(false);
   const [adminLoggedIn, setAdminLoggedIn] = useState(false);
+  const [adminCheck, setAdminCheck] = useState("idle");
+  const [ticketOrders, setTicketOrders] = useState([]);
+  const [adminNotifications, setAdminNotifications] = useState([]);
+  const [publicOrder, setPublicOrder] = useState(null);
+  const [publicOrderStatus, setPublicOrderStatus] = useState("idle");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1287,12 +1290,28 @@ export default function App() {
       );
     };
 
-    const authUnsubscribe = onAuthStateChanged(auth, (user) => {
+    window.localStorage.removeItem(LEGACY_AUTH_ROLE_KEY);
+    const authUnsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!mounted) return;
       setAuthUser(user);
-      const role = window.localStorage.getItem(AUTH_ROLE_KEY);
-      setAdminLoggedIn(Boolean(user && role === "admin"));
-      setUserLoggedIn(Boolean(user && role === "user"));
+      if (!user) {
+        setAdminLoggedIn(false);
+        setAdminCheck("idle");
+        return;
+      }
+      setAdminCheck("checking");
+      try {
+        const snapshot = await get(ref(db, `admins/${user.uid}`));
+        if (!mounted) return;
+        const isAdmin = snapshot.val() === true;
+        setAdminLoggedIn(isAdmin);
+        setAdminCheck(isAdmin ? "admin" : "denied");
+      } catch (error) {
+        console.error("Admin role check failed:", error);
+        if (!mounted) return;
+        setAdminLoggedIn(false);
+        setAdminCheck("denied");
+      }
     });
 
     const dataRef = ref(db, "museumData");
@@ -1345,6 +1364,89 @@ export default function App() {
     };
   }, []);
 
+  // Тасалбарын захиалга, мэдэгдлийг зөвхөн админ уншина.
+  useEffect(() => {
+    if (!adminLoggedIn) {
+      setTicketOrders([]);
+      setAdminNotifications([]);
+      return undefined;
+    }
+    const ordersUnsubscribe = onValue(
+      ref(db, "ticketOrders"),
+      (snapshot) => {
+        const value = snapshot.val() || {};
+        setTicketOrders(Object.values(value).map(normalizeTicket));
+      },
+      (error) => console.error("Ticket orders read error:", error)
+    );
+    const notificationsUnsubscribe = onValue(
+      ref(db, "adminNotifications"),
+      (snapshot) => {
+        const value = snapshot.val() || {};
+        setAdminNotifications(
+          Object.values(value)
+            .map(normalizeNotification)
+            .sort((a, b) => String(b.createdAt).localeCompare(a.createdAt))
+        );
+      },
+      (error) => console.error("Notifications read error:", error)
+    );
+    return () => {
+      ordersUnsubscribe();
+      notificationsUnsubscribe();
+    };
+  }, [adminLoggedIn]);
+
+  // Хуучин хувилбарт museumData дотор хадгалагдсан захиалгыг (олон нийтэд
+  // харагддаг байсан) админ нэвтрэх үед тусдаа хаалттай зам руу шилжүүлнэ.
+  useEffect(() => {
+    const legacyOrders = safeArray(data.ticketRequests).filter(
+      (order) => order.source !== "local"
+    );
+    const legacyNotifications = safeArray(data.notifications);
+    if (!adminLoggedIn || (!legacyOrders.length && !legacyNotifications.length)) {
+      return;
+    }
+    const updates = {};
+    legacyOrders.forEach((order) => {
+      updates[`ticketOrders/${order.id}`] = normalizeTicket(order);
+    });
+    legacyNotifications.forEach((item) => {
+      updates[`adminNotifications/${item.id}`] = normalizeNotification(item);
+    });
+    updates["museumData/ticketRequests"] = null;
+    updates["museumData/notifications"] = null;
+    update(ref(db), updates).catch((error) =>
+      console.error("Legacy ticket migration failed:", error)
+    );
+  }, [adminLoggedIn, data.ticketRequests, data.notifications]);
+
+  // Зочин өөрийн захиалгын холбоосоор (/ticket/<id>) орж ирэхэд тухайн
+  // ганц захиалгыг уншина.
+  useEffect(() => {
+    if (!isTicketPage || !subPage) {
+      setPublicOrder(null);
+      setPublicOrderStatus("idle");
+      return;
+    }
+    const localOrder = readLocalTickets()
+      .map(normalizeTicket)
+      .find((order) => order.id === subPage);
+    setPublicOrderStatus("loading");
+    get(ref(db, `ticketOrders/${subPage}`))
+      .then((snapshot) => {
+        const order = snapshot.exists()
+          ? normalizeTicket(snapshot.val())
+          : localOrder || null;
+        setPublicOrder(order);
+        setPublicOrderStatus(order ? "ready" : "missing");
+      })
+      .catch(() => {
+        setPublicOrder(localOrder || null);
+        setPublicOrderStatus(localOrder ? "ready" : "missing");
+      });
+  }, [isTicketPage, subPage, routeTick]);
+
   useEffect(() => {
     document.title = normalizeSeo(data.seo || {}).title;
   }, [data.museumName, data.seo]);
@@ -1384,7 +1486,12 @@ export default function App() {
     writeLocalData(fixed);
     setSaving(true);
     try {
-      await set(ref(db, "museumData"), fixed);
+      const {
+        ticketRequests: _orders,
+        notifications: _notifications,
+        ...publicData
+      } = fixed;
+      await set(ref(db, "museumData"), publicData);
       setDbStatus(
         "Өөрчлөлт Firebase database болон local fallback руу хадгалагдлаа."
       );
@@ -1458,9 +1565,7 @@ export default function App() {
   const loginWithRole = async (role) => {
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
-      window.localStorage.setItem(AUTH_ROLE_KEY, role);
-      setAdminLoggedIn(role === "admin");
-      setUserLoggedIn(role === "user");
+      setPassword("");
       setDbError("");
       navigate(role === "admin" ? "/admin" : "/");
     } catch (error) {
@@ -1473,9 +1578,8 @@ export default function App() {
 
   const logout = async () => {
     await signOut(auth);
-    window.localStorage.removeItem(AUTH_ROLE_KEY);
     setAdminLoggedIn(false);
-    setUserLoggedIn(false);
+    setAdminCheck("idle");
     setAuthUser(null);
     navigate("/");
   };
@@ -1504,8 +1608,8 @@ export default function App() {
   );
 
   const unreadNotifications = useMemo(
-    () => safeArray(data.notifications).filter((item) => !item.read).length,
-    [data.notifications]
+    () => adminNotifications.filter((item) => !item.read).length,
+    [adminNotifications]
   );
 
   const hallDetail = useMemo(() => {
@@ -1964,7 +2068,7 @@ export default function App() {
     const createdAt = new Date().toISOString();
     const nextRequest = normalizeTicket({
       ...request,
-      id: createId(),
+      id: createOrderId(),
       ticketType: ticketType.name,
       ticketTypeId: ticketType.id,
       quantity,
@@ -1996,9 +2100,9 @@ export default function App() {
       paymentUrl: invoice?.paymentUrl,
     });
     const notification = normalizeNotification({
-      id: createId(),
+      id: createOrderId(),
       type: "ticket",
-      title: "New ticket request",
+      title: "Шинэ тасалбарын захиалга",
       orderId: orderWithInvoice.id,
       customerName: orderWithInvoice.name,
       phone: orderWithInvoice.phone,
@@ -2011,55 +2115,45 @@ export default function App() {
       createdAt,
       read: false,
     });
-    const nextData = {
-      ...data,
-      ticketRequests: [orderWithInvoice, ...safeArray(data.ticketRequests)],
-      notifications: [notification, ...safeArray(data.notifications)],
-    };
-    setData(nextData);
-    writeLocalData(safeData(nextData));
 
     try {
-      await set(ref(db, "museumData"), safeData(nextData));
-      setDbStatus("Тасалбарын хүсэлт Firebase руу хадгалагдлаа.");
-      setDbError("");
-      return { ok: true, fallback: false, order: orderWithInvoice };
+      // Захиалга бүрийг тусдаа, олон нийтэд хаалттай зам руу бичнэ.
+      // museumData-г бүхэлд нь дарж бичихгүй.
+      await set(ref(db, `ticketOrders/${orderWithInvoice.id}`), orderWithInvoice);
+      await set(ref(db, `adminNotifications/${notification.id}`), notification);
+      return { ok: true, order: orderWithInvoice };
     } catch (error) {
-      console.error("Ticket Firebase fallback:", error);
-      const localRequest = { ...orderWithInvoice, source: "local" };
-      const localTickets = mergeTickets([localRequest], readLocalTickets());
-      writeLocalTickets(localTickets);
-      setData({
-        ...nextData,
-        ticketRequests: mergeTickets(nextData.ticketRequests, localTickets),
-      });
-      setDbStatus("Тасалбарын хүсэлт таны төхөөрөмж дээр хадгалагдлаа.");
-      setDbError(
-        "Firebase database бичих эрхгүй байна. Admin хэсэгт database rules болон Firebase Auth тохиргоог шалгана уу."
-      );
-      return { ok: true, fallback: true, order: localRequest };
+      console.error("Ticket order save failed:", error);
+      return { ok: false, error };
     }
   };
 
   const updateTicketOrder = async (orderId, changes) => {
-    const updatedTickets = safeArray(data.ticketRequests).map((order) =>
-      order.id === orderId ? normalizeTicket({ ...order, ...changes }) : order
-    );
-    const updatedNotifications = safeArray(data.notifications).map(
-      (notification) =>
-        notification.orderId === orderId
-          ? normalizeNotification({
-              ...notification,
-              paymentStatus:
-                changes.paymentStatus || notification.paymentStatus,
-            })
-          : notification
-    );
-    return saveData({
-      ...data,
-      ticketRequests: updatedTickets,
-      notifications: updatedNotifications,
-    });
+    const existing =
+      ticketOrders.find((order) => order.id === orderId) ||
+      safeArray(data.ticketRequests).find((order) => order.id === orderId);
+    if (!existing) return { ok: false };
+    const updatedOrder = normalizeTicket({ ...existing, ...changes });
+    const updates = { [`ticketOrders/${orderId}`]: updatedOrder };
+    adminNotifications
+      .filter((item) => item.orderId === orderId)
+      .forEach((item) => {
+        updates[`adminNotifications/${item.id}/paymentStatus`] =
+          changes.paymentStatus || item.paymentStatus;
+      });
+    setSaving(true);
+    try {
+      await update(ref(db), updates);
+      setDbStatus("Захиалгын төлөв шинэчлэгдлээ.");
+      setDbError("");
+      return { ok: true };
+    } catch (error) {
+      console.error("Ticket order update failed:", error);
+      setDbError("Захиалгын төлөвийг хадгалж чадсангүй. Админ эрхээ шалгана уу.");
+      return { ok: false, error };
+    } finally {
+      setSaving(false);
+    }
   };
 
   const markTicketPaid = (orderId) =>
@@ -2077,14 +2171,9 @@ export default function App() {
     });
 
   const markNotificationRead = (notificationId) =>
-    setData({
-      ...data,
-      notifications: safeArray(data.notifications).map((notification) =>
-        notification.id === notificationId
-          ? { ...notification, read: true }
-          : notification
-      ),
-    });
+    update(ref(db, `adminNotifications/${notificationId}`), { read: true }).catch(
+      (error) => console.error("Notification update failed:", error)
+    );
 
   const createBackup = () => {
     window.localStorage.setItem("museumDataBackup", JSON.stringify(data));
@@ -2125,8 +2214,16 @@ export default function App() {
   if (isAdminPage) {
     return (
       <AdminPage
-        data={data}
+        data={{
+          ...data,
+          ticketRequests: mergeTickets(
+            ticketOrders,
+            safeArray(data.ticketRequests)
+          ),
+          notifications: adminNotifications,
+        }}
         adminLoggedIn={adminLoggedIn}
+        adminCheck={adminCheck}
         unreadNotifications={unreadNotifications}
         authUser={authUser}
         email={email}
@@ -2202,8 +2299,9 @@ export default function App() {
         <TicketPage
           data={data}
           subPage={subPage}
+          order={publicOrder}
+          orderStatus={publicOrderStatus}
           addTicketRequest={addTicketRequest}
-          markTicketPaid={markTicketPaid}
           navigate={navigate}
         />
       ) : isAboutPage ? (
@@ -2312,20 +2410,21 @@ function PublicSiteHeader({
 
   return (
     <header className={`siteHeader ${scrolled ? "scrolled" : ""}`}>
-      <button className="brand asButton" onClick={() => navigate("/")}>
+      <NavLink to="/" navigate={navigate} className="brand asButton">
         <span className="brandMark" style={{ background: data.logoBg }}>
-          {data.logo ? <img src={data.logo} alt={data.museumName} /> : "ХМ"}
+          {data.logo ? <img src={data.logo} alt="" /> : "ХМ"}
         </span>
         <span>
           <strong>{data.museumName}</strong>
           <small>{data.slogan}</small>
         </span>
-      </button>
+      </NavLink>
 
       <button
         className="iconButton menuButton"
         onClick={() => setMenuOpen(!menuOpen)}
         aria-label="Цэс"
+        aria-expanded={menuOpen}
       >
         {menuOpen ? <X size={22} /> : <Menu size={22} />}
       </button>
@@ -2339,13 +2438,9 @@ function PublicSiteHeader({
           </button>
           <div className="dropdownMenu">
             {aboutItems.map((item) => (
-              <button
-                key={item.path}
-                onClick={() => navigate(item.path)}
-                type="button"
-              >
+              <NavLink key={item.path} to={item.path} navigate={navigate}>
                 {item.label}
-              </button>
+              </NavLink>
             ))}
           </div>
         </div>
@@ -2355,15 +2450,16 @@ function PublicSiteHeader({
           const active =
             page === item.key || (item.key === "vr-ar" && page === "ar-vr");
           return (
-            <button
+            <NavLink
               key={item.key}
+              to={item.path}
+              navigate={navigate}
               className={active ? "active" : ""}
-              onClick={() => navigate(item.path)}
-              type="button"
+              aria-current={active ? "page" : undefined}
             >
               <Icon size={17} />
               {item.label}
-            </button>
+            </NavLink>
           );
         })}
       </nav>
@@ -2382,6 +2478,7 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
       }))
     )
     .slice(0, 4);
+  const publicArVrItems = safeArray(data.arVrItems).filter(isPublicArVrItem);
 
   return (
     <main>
@@ -2441,7 +2538,7 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
       <section className="sectionWrap">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Explore</span>
+            <span className="sectionKicker">Танхим</span>
             <h2>Онцлох танхимууд</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/halls")}>
@@ -2472,7 +2569,7 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
       <section className="sectionWrap">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Education</span>
+            <span className="sectionKicker">Боловсрол</span>
             <h2>Боловсролын хөтөлбөр</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/education")}>
@@ -2483,19 +2580,21 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
         <EducationGrid programs={data.educationPrograms} />
       </section>
 
-      <section className="sectionWrap compactTop">
-        <div className="sectionHeader">
-          <div>
-            <span className="sectionKicker">Immersive</span>
-            <h2>VR/AR үзмэр</h2>
+      {publicArVrItems.length > 0 && (
+        <section className="sectionWrap compactTop">
+          <div className="sectionHeader">
+            <div>
+              <span className="sectionKicker">Дижитал үзмэр</span>
+              <h2>VR/AR үзмэр</h2>
+            </div>
+            <button className="textButton" onClick={() => navigate("/vr-ar")}>
+              Бүгдийг үзэх
+              <ChevronRight size={18} />
+            </button>
           </div>
-          <button className="textButton" onClick={() => navigate("/vr-ar")}>
-            Үзмэр нээх
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <ArVrGrid items={data.arVrItems} compact />
-      </section>
+          <ArVrGrid items={publicArVrItems.slice(0, 3)} compact />
+        </section>
+      )}
 
       <VisitSection visit={data.visit} />
       <NewsSection news={data.news} />
@@ -2513,7 +2612,7 @@ function Metric({ value, label, icon: Icon }) {
   );
 }
 
-function PageHero({ title, text, image, eyebrow = "Smart Museum" }) {
+function PageHero({ title, text, image, eyebrow = "Цахим музей" }) {
   return (
     <section
       className="pageHero"
@@ -2777,7 +2876,7 @@ function PublicationsPage({ data, navigate }) {
         title="Ном хэвлэл"
         text="Судалгааны эмхэтгэл, үзэсгэлэнгийн каталог, боловсролын материал болон музейн хэвлэмэл эх сурвалж."
         image={museumImages.gallery}
-        eyebrow="Publications"
+        eyebrow="Ном хэвлэл"
       />
       <section className="sectionWrap compactTop">
         <div className="publicationGrid">
@@ -2890,7 +2989,7 @@ function TransparencyPage({ data }) {
         title="Ил тод байдал"
         text="Музейн үйл ажиллагаа, тайлан, зар, худалдан авалт болон олон нийтэд нээлттэй мэдээлэл."
         image={museumImages.halls}
-        eyebrow="Transparency"
+        eyebrow="Ил тод байдал"
       />
       <section className="sectionWrap compactTop">
         <div className="transparencyGrid">
@@ -2991,11 +3090,11 @@ function EducationPage({ data, navigate }) {
         title="Боловсролын хөтөлбөр"
         text="Музейн хичээл, сургуулийн хамтын ажиллагаа, сургалтын хэрэглэгдэхүүн, багшийн сургалт, дижитал өвийн хичээлүүд."
         image={data.educationHeroImage || museumImages.education}
-        eyebrow="Education"
+        eyebrow="Боловсрол"
       />
       <section className="sectionSplit educationIntro">
         <div>
-          <span className="sectionKicker">Museum Learning</span>
+          <span className="sectionKicker">Музейн боловсрол</span>
           <h2>Сургуулийн хөтөлбөрийг музейн бодит эх сурвалжтай холбож өгнө</h2>
         </div>
         <div>
@@ -3015,7 +3114,7 @@ function EducationPage({ data, navigate }) {
       <section className="sectionWrap compactTop">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Programs</span>
+            <span className="sectionKicker">Хөтөлбөр</span>
             <h2>Хөтөлбөрүүд</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/ticket")}>
@@ -3054,9 +3153,8 @@ function EducationGrid({ programs, detailed = false }) {
 }
 
 function ArVrPage({ data }) {
-  const hasModels = safeArray(data.arVrItems).some((item) =>
-    isModel3d(item.url)
-  );
+  const publicItems = safeArray(data.arVrItems).filter(isPublicArVrItem);
+  const hasModels = publicItems.some((item) => isModel3d(item.url));
 
   useEffect(() => {
     if (!hasModels || typeof window === "undefined") return;
@@ -3064,8 +3162,7 @@ function ArVrPage({ data }) {
     if (document.querySelector("script[data-model-viewer]")) return;
     const script = document.createElement("script");
     script.type = "module";
-    script.src =
-      "https://unpkg.com/@google/model-viewer/dist/model-viewer.min.js";
+    script.src = MODEL_VIEWER_SRC;
     script.dataset.modelViewer = "true";
     document.head.appendChild(script);
   }, [hasModels]);
@@ -3074,43 +3171,45 @@ function ArVrPage({ data }) {
     <main>
       <PageHero
         title="VR/AR үзмэр"
-        text="360 видео, VR аялал, AR загвар, YouTube болон Cloudinary медиа холбоосыг нэг дор үзэх боломжтой."
+        text="360 видео, виртуал аялал, 3D загвар болон AR үзмэрийг нэг дор үзэх боломжтой."
         image={data.arVrHeroImage || museumImages.vr}
-        eyebrow="Immersive Heritage"
+        eyebrow="Дижитал өв"
       />
       <section className="sectionWrap compactTop">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">VR/AR</span>
+            <span className="sectionKicker">Дижитал үзмэр</span>
             <h2>VR/AR үзмэр</h2>
           </div>
         </div>
         <div className="vrHeadsetGuide">
           <div>
-            <span>Meta Quest / Pico Browser</span>
-            <h3>VR төхөөрөмжийн Browser дээр site link-ээр орж үзнэ.</h3>
+            <span>Meta Quest / Pico</span>
+            <h3>VR нүдний шилээр үзэх бол энэ хуудсыг төхөөрөмжийн хөтчөөр нээнэ.</h3>
             <p>
-              YouTube 360 холбоосыг headset browser дээр нээж, direct 360 видео
-              эсвэл 360 зургийг fullscreen горимоор томруулан үзнэ. Desktop
-              болон mobile дээр энгийн fallback view автоматаар ажиллана.
+              Компьютер, утсан дээр үзмэр шууд тоглогдоно. VR нүдний шилэн дээр
+              «VR төхөөрөмжөөр үзэх» товчийг дараад бүтэн дэлгэцийн горимд
+              шилжинэ.
             </p>
           </div>
           <div className="vrGuideSteps">
-            <span>1. Site link нээх</span>
-            <span>2. VR төхөөрөмжөөр үзэх</span>
-            <span>3. Fullscreen асаах</span>
+            <span>1. Хуудсыг нээх</span>
+            <span>2. Үзмэрээ сонгох</span>
+            <span>3. Бүтэн дэлгэцээр үзэх</span>
           </div>
         </div>
-        <ArVrGrid items={data.arVrItems} />
+        {publicItems.length ? (
+          <ArVrGrid items={publicItems} />
+        ) : (
+          <EmptyState title="Дижитал үзмэр удахгүй нэмэгдэнэ." />
+        )}
       </section>
     </main>
   );
 }
 
 function ArVrGrid({ items, compact = false }) {
-  const playableItems = safeArray(items).filter(
-    (item) => item.url || item.fallbackVideo
-  );
+  const playableItems = safeArray(items).filter(isPublicArVrItem);
   return (
     <div className={compact ? "arVrGrid compact" : "arVrGrid"}>
       {playableItems.map((item, index) => (
@@ -3130,14 +3229,18 @@ function ArVrCard({ item, index }) {
   const directImage = isDirectImage(mediaUrl);
   const youtube = isYoutube(mediaUrl);
   const mediaLabel = model3d
-    ? "AR GLB model"
+    ? "3D загвар"
     : youtube
-    ? "YouTube 360"
+    ? "360 видео"
     : directVideo
-    ? "Direct 360 video"
+    ? "360 видео"
     : directImage
-    ? "360 image"
-    : "Fallback view";
+    ? "360 зураг"
+    : "Медиа";
+  // Админаас англиар оруулсан төрлийн нэрийн оронд монгол шошго харуулна.
+  const typeLabel = /[а-яөүё]/i.test(textValue(item.type))
+    ? item.type
+    : mediaLabel;
 
   return (
     <article className="arVrCard headsetCard">
@@ -3160,10 +3263,10 @@ function ArVrCard({ item, index }) {
           >
             <div className="modelLoading" slot="poster">
               <Sparkles size={22} />
-              3D model loading
+              3D загвар ачаалж байна
             </div>
             <button className="arViewButton" slot="ar-button">
-              AR view
+              AR-аар үзэх
             </button>
           </model-viewer>
         ) : directVideo ? (
@@ -3188,14 +3291,9 @@ function ArVrCard({ item, index }) {
         )}
       </div>
       <div className="headsetContent">
-        <span>{item.type}</span>
+        <span>{typeLabel}</span>
         <h3>{item.title}</h3>
         <p>{item.desc}</p>
-        <p className="vrFallbackNote">
-          Desktop/mobile дээр энгийн view ажиллана. Meta Quest Browser болон
-          Pico Browser дээр том товчоор media-г нээгээд fullscreen горим
-          ашиглана.
-        </p>
         <div className="vrActionRow">
           {model3d && (
             <button
@@ -3204,7 +3302,7 @@ function ArVrCard({ item, index }) {
               onClick={() => activateModelAr(mediaId)}
             >
               <Sparkles size={20} />
-              AR / 3D view
+              AR / 3D харах
             </button>
           )}
 
@@ -3231,7 +3329,7 @@ function ArVrCard({ item, index }) {
             onClick={() => requestFullscreen(mediaId)}
           >
             <Maximize2 size={20} />
-            Fullscreen
+            Бүтэн дэлгэц
           </button>
         </div>
       </div>
@@ -3281,7 +3379,7 @@ function HallDetailPage({ detail, navigate }) {
 
           <div className="sectionHeader">
             <div>
-              <span className="sectionKicker">Collection</span>
+              <span className="sectionKicker">Үзмэрүүд</span>
               <h2>Үзмэрүүд</h2>
             </div>
           </div>
@@ -3531,19 +3629,18 @@ function Meta({ label, value }) {
 function TicketPage({
   data,
   subPage,
+  order,
+  orderStatus,
   addTicketRequest,
-  markTicketPaid,
   navigate,
 }) {
-  const existingOrder = subPage
-    ? safeArray(data.ticketRequests).find((order) => order.id === subPage)
-    : null;
   const [sent, setSent] = useState("");
   const [messageType, setMessageType] = useState("success");
   const [submitting, setSubmitting] = useState(false);
-  const [activeOrder, setActiveOrder] = useState(existingOrder);
+  const [createdOrder, setCreatedOrder] = useState(null);
   const ticketTypes = safeArray(data.paymentSettings.ticketTypes);
   const defaultTicket = ticketTypes[0] || normalizeTicketType({});
+  const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     ticketTypeId: defaultTicket.id,
     quantity: "1",
@@ -3554,12 +3651,13 @@ function TicketPage({
     note: "",
   });
 
-  useEffect(() => setActiveOrder(existingOrder), [existingOrder?.id]);
-
   const selectedTicket =
     ticketTypes.find((item) => item.id === form.ticketTypeId) || defaultTicket;
   const total =
     Number(selectedTicket.price || 0) * Math.max(1, Number(form.quantity || 1));
+  const contactPhone = isPlaceholderPhone(data.contact.phone)
+    ? ""
+    : data.contact.phone;
 
   const setField = (field, value) =>
     setForm((current) => ({ ...current, [field]: value }));
@@ -3568,7 +3666,7 @@ function TicketPage({
     event.preventDefault();
     if (!form.name.trim() || !form.phone.trim() || !form.date) {
       setMessageType("error");
-      setSent("Нэр, утас, огноо заавал бөглөнө үү.");
+      setSent("Нэр, утас, үзэх өдрөө заавал бөглөнө үү.");
       return;
     }
     setSubmitting(true);
@@ -3578,13 +3676,18 @@ function TicketPage({
         ticketType: selectedTicket.name,
         unitPrice: selectedTicket.price,
       });
-      if (result.order) setActiveOrder(result.order);
+      if (!result.ok) {
+        setMessageType("error");
+        setSent(
+          contactPhone
+            ? `Захиалга илгээж чадсангүй. Дахин оролдох эсвэл ${contactPhone} утсаар холбогдоно уу.`
+            : "Захиалга илгээж чадсангүй. Түр хүлээгээд дахин оролдоно уу."
+        );
+        return;
+      }
+      setCreatedOrder(result.order);
       setMessageType("success");
-      setSent(
-        result.fallback
-          ? "Захиалга амжилттай үүслээ. Firebase түр ажиллахгүй байгаа тул localStorage-д хадгаллаа."
-          : "Захиалга амжилттай үүслээ. Төлбөрийн QR кодыг уншуулна уу."
-      );
+      setSent("Захиалга амжилттай илгээгдлээ.");
       setForm((current) => ({
         ...current,
         name: "",
@@ -3595,38 +3698,34 @@ function TicketPage({
     } catch (error) {
       console.error("Ticket order error:", error);
       setMessageType("error");
-      setSent(
-        "Захиалга үүсгэх явцад алдаа гарлаа. Түр хүлээгээд дахин оролдоно уу."
-      );
+      setSent("Захиалга илгээх явцад алдаа гарлаа. Дахин оролдоно уу.");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const markDemoPaid = async () => {
-    if (!activeOrder?.id) return;
-    await markTicketPaid(activeOrder.id);
-    setActiveOrder({
-      ...activeOrder,
-      paymentStatus: "paid",
-      status: "paid",
-      paidAt: new Date().toISOString(),
-    });
-    setMessageType("success");
-    setSent("Demo төлбөр төлөгдсөн гэж тэмдэглэлээ. E-ticket QR үүслээ.");
-  };
-
-  if (subPage && !existingOrder) {
-    return <NotFound navigate={navigate} title="Тасалбар олдсонгүй" />;
+  if (subPage && orderStatus === "loading") {
+    return (
+      <main className="notFound">
+        <Loader2 size={28} />
+        <p>Захиалгыг ачаалж байна...</p>
+      </main>
+    );
   }
+
+  if (subPage && orderStatus === "missing") {
+    return <NotFound navigate={navigate} title="Захиалга олдсонгүй" />;
+  }
+
+  const activeOrder = subPage ? order : createdOrder;
 
   return (
     <main>
       <PageHero
         title="Цахим тасалбар"
-        text="Тасалбарын төрөл, тоо, үзэх өдөр болон холбоо барих мэдээллээ бөглөж QPay QR-ээр төлбөрөө баталгаажуулна уу."
-        image={museumImages.halls}
-        eyebrow="Tickets"
+        text="Тасалбарын төрөл, тоо, үзэх өдрөө сонгоод захиалгаа илгээнэ үү. Музейн ажилтан захиалгыг баталгаажуулна."
+        image={data.hallsHeroImage || museumImages.halls}
+        eyebrow="Тасалбар"
       />
       <section className="ticketLayout checkoutLayout">
         {!subPage && (
@@ -3636,6 +3735,7 @@ function TicketPage({
                 className={
                   messageType === "error" ? "successNote error" : "successNote"
                 }
+                role="status"
               >
                 {sent}
               </div>
@@ -3650,7 +3750,7 @@ function TicketPage({
               >
                 {ticketTypes.map((item) => (
                   <option value={item.id} key={item.id}>
-                    {item.name} - {Number(item.price).toLocaleString()} MNT
+                    {item.name} — {Number(item.price).toLocaleString()} ₮
                   </option>
                 ))}
               </select>
@@ -3659,6 +3759,7 @@ function TicketPage({
               label="Тоо ширхэг"
               type="number"
               min="1"
+              max="50"
               value={form.quantity}
               onChange={(value) => setField("quantity", value)}
               required
@@ -3666,6 +3767,7 @@ function TicketPage({
             <TextField
               label="Үзэх өдөр"
               type="date"
+              min={today}
               value={form.date}
               onChange={(value) => setField("date", value)}
               required
@@ -3674,18 +3776,23 @@ function TicketPage({
               label="Нэр"
               value={form.name}
               onChange={(value) => setField("name", value)}
+              autoComplete="name"
               required
             />
             <TextField
               label="Утас"
+              type="tel"
               value={form.phone}
               onChange={(value) => setField("phone", value)}
+              autoComplete="tel"
               required
             />
             <TextField
-              label="Email"
+              label="И-мэйл"
+              type="email"
               value={form.email}
               onChange={(value) => setField("email", value)}
+              autoComplete="email"
             />
             <TextArea
               label="Нэмэлт тэмдэглэл"
@@ -3694,7 +3801,7 @@ function TicketPage({
             />
             <div className="checkoutTotal">
               <span>Нийт дүн</span>
-              <strong>{total.toLocaleString()} MNT</strong>
+              <strong>{total.toLocaleString()} ₮</strong>
             </div>
             <button
               className="primaryButton"
@@ -3702,7 +3809,7 @@ function TicketPage({
               disabled={submitting}
             >
               <CalendarCheck size={18} />
-              {submitting ? "Захиалга үүсгэж байна..." : "Захиалга үүсгэх"}
+              {submitting ? "Илгээж байна..." : "Захиалга илгээх"}
             </button>
           </form>
         )}
@@ -3714,15 +3821,20 @@ function TicketPage({
             <TicketPaymentPanel
               order={activeOrder}
               paymentMode={data.paymentSettings.mode}
-              onMarkPaid={markDemoPaid}
+              contactPhone={contactPhone}
             />
           ) : (
             <>
-              <h2>QPay төлбөр</h2>
+              <h2>Захиалгын тухай</h2>
               <p>
-                Demo горимд бодит QPay credential шаардлагагүй. Live горим нь
-                backend/serverless QPay холболт бэлэн болсны дараа ашиглагдана.
+                Захиалга илгээсний дараа музейн ажилтан баталгаажуулж, тантай
+                холбогдоно. Төлбөр баталгаажмагц захиалгын холбоосоор цахим
+                тасалбараа нээж, үүдэнд QR кодоо үзүүлнэ.
               </p>
+              {data.visit?.time && (
+                <InfoLine icon={Clock} text={data.visit.time} />
+              )}
+              {contactPhone && <InfoLine icon={Phone} text={contactPhone} />}
               <button
                 className="ghostButton full"
                 onClick={() => navigate("/education")}
@@ -3738,63 +3850,60 @@ function TicketPage({
   );
 }
 
-function TicketPaymentPanel({ order, paymentMode, onMarkPaid }) {
-  const paid = order.paymentStatus === "paid";
-  const eTicketUrl = `${window.location.origin}/ticket/${order.id}`;
-  const hasPaymentQr =
-    paid || paymentMode !== "live" || order.qpayPayload || order.paymentUrl;
+function TicketPaymentPanel({ order, paymentMode, contactPhone }) {
+  const status = paymentStatusKey(order.paymentStatus || order.status);
+  const paid = status === "paid";
+  const cancelled = status === "cancelled";
+  const orderUrl = `${window.location.origin}/ticket/${order.id}`;
+  const orderNumber = String(order.id).slice(0, 8).toUpperCase();
+  const liveQr = paymentMode === "live" && (order.qpayPayload || order.paymentUrl);
+
   return (
     <>
       <h2>
         {paid
-          ? "E-ticket бэлэн"
-          : paymentMode === "live" && !hasPaymentQr
-          ? "QPay Live бэлтгэл"
-          : "QPay QR"}
+          ? "Цахим тасалбар бэлэн"
+          : cancelled
+          ? "Захиалга цуцлагдсан"
+          : "Захиалга хүлээн авлаа"}
       </h2>
       <p>
-        {order.ticketType} • {order.quantity} ширхэг •{" "}
-        {Number(order.totalAmount).toLocaleString()} MNT
+        Захиалгын дугаар: <strong>{orderNumber}</strong>
       </p>
-      {hasPaymentQr && (
-        <div className="qpayCard">
-          <span>{paymentMode === "live" ? "QPay Live" : "QPay Demo"}</span>
-          <img
-            src={qrUrl(
-              paid
-                ? eTicketUrl
-                : order.qpayPayload || order.paymentUrl || eTicketUrl
-            )}
-            alt={paid ? "E-ticket QR" : "QPay QR"}
-          />
-          <strong>
-            {paid ? "Төлбөр төлөгдсөн" : "Төлбөр хүлээгдэж байна"}
-          </strong>
-        </div>
-      )}
-      {paymentMode === "demo" && !paid && (
-        <button className="primaryButton full" onClick={onMarkPaid}>
-          <ShieldCheck size={18} />
-          Mark as paid
-        </button>
-      )}
-      {paymentMode === "live" && !paid && (
-        <div className="adminNotice">
-          QPay Live-д backend/serverless invoice болон payment check endpoint
-          шаардлагатай.
-        </div>
-      )}
+      <p>
+        {order.ticketType} • {order.quantity} ширхэг •{" "}
+        {Number(order.totalAmount).toLocaleString()} ₮
+        {order.date ? ` • ${order.date}` : ""}
+      </p>
       {paid && (
-        <a
-          className="ghostButton full"
-          href={eTicketUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <ExternalLink size={18} />
-          E-ticket нээх
-        </a>
+        <div className="qpayCard">
+          <span>Цахим тасалбар</span>
+          <img src={qrUrl(orderUrl)} alt="Цахим тасалбарын QR код" />
+          <strong>Төлбөр төлөгдсөн</strong>
+        </div>
       )}
+      {!paid && !cancelled && liveQr && (
+        <div className="qpayCard">
+          <span>QPay</span>
+          <img
+            src={qrUrl(order.qpayPayload || order.paymentUrl)}
+            alt="QPay төлбөрийн QR код"
+          />
+          <strong>Төлбөр хүлээгдэж байна</strong>
+        </div>
+      )}
+      {!paid && !cancelled && !liveQr && (
+        <div className="adminNotice">
+          Музейн ажилтан захиалгыг баталгаажуулж, тантай холбогдоно. Төлбөрийг
+          музейн касс дээр төлж болно. Төлбөр баталгаажсаны дараа энэ
+          холбоосоор цахим тасалбараа нээнэ.
+          {contactPhone ? ` Лавлах утас: ${contactPhone}.` : ""}
+        </div>
+      )}
+      <a className="ghostButton full" href={orderUrl}>
+        <ExternalLink size={18} />
+        Захиалгын холбоос
+      </a>
     </>
   );
 }
@@ -3803,13 +3912,20 @@ function VisitSection({ visit }) {
   return (
     <section className="visitSection" id="visit">
       <div className="visitInfo">
-        <span className="sectionKicker">Visit</span>
+        <span className="sectionKicker">Зочлох</span>
         <h2>{visit.title}</h2>
         <InfoLine icon={Clock} text={visit.time} />
         <InfoLine icon={Ticket} text={visit.ticket} />
         <InfoLine icon={MapPin} text={visit.address} />
       </div>
-      <iframe title="museum map" src={visit.mapEmbed} loading="lazy" />
+      {visit.mapEmbed && (
+        <iframe
+          title={`${visit.address || "Музей"} — газрын зураг`}
+          src={visit.mapEmbed}
+          loading="lazy"
+          referrerPolicy="no-referrer-when-downgrade"
+        />
+      )}
     </section>
   );
 }
@@ -3824,16 +3940,18 @@ function InfoLine({ icon: Icon, text }) {
 }
 
 function NewsSection({ news }) {
+  const items = safeArray(news).filter((item) => textValue(item?.title));
+  if (!items.length) return null;
   return (
     <section className="sectionWrap" id="news">
       <div className="sectionHeader">
         <div>
-          <span className="sectionKicker">News</span>
+          <span className="sectionKicker">Мэдээ</span>
           <h2>Мэдээ, зарлал</h2>
         </div>
       </div>
       <div className="newsGrid">
-        {safeArray(news).map((item, index) => (
+        {items.map((item, index) => (
           <article
             className="newsCard"
             id={`news-${index}`}
@@ -3864,7 +3982,7 @@ function AdminQrSection({ title, exhibitId, url }) {
   return (
     <section className="adminQrPanel">
       <div>
-        <span className="sectionKicker">Permanent QR</span>
+        <span className="sectionKicker">Байнгын QR</span>
         <h3>Үзмэрийн QR код</h3>
         <p>
           QR нь одоогийн домэйнээс автоматаар үүсэж, үзмэрийн public detail
@@ -3916,28 +4034,70 @@ function Footer({ data, navigate }) {
         <p>{data.slogan}</p>
       </div>
       <div>
-        <button onClick={() => navigate("/halls")}>Танхим</button>
-        <button onClick={() => navigate("/education")}>
+        <NavLink to="/halls" navigate={navigate}>
+          Танхим
+        </NavLink>
+        <NavLink to="/education" navigate={navigate}>
           Боловсролын хөтөлбөр
-        </button>
-        <button onClick={() => navigate("/vr-ar")}>VR/AR үзмэр</button>
-        <button onClick={() => navigate("/ticket")}>Цахим тасалбар</button>
+        </NavLink>
+        <NavLink to="/vr-ar" navigate={navigate}>
+          VR/AR үзмэр
+        </NavLink>
+        <NavLink to="/ticket" navigate={navigate}>
+          Цахим тасалбар
+        </NavLink>
       </div>
       <address>
-        <span>
-          <MapPin size={16} />
-          {data.contact.address}
-        </span>
-        <span>
-          <Mail size={16} />
-          {data.contact.email}
-        </span>
-        <span>
-          <Phone size={16} />
-          {data.contact.phone}
-        </span>
+        {data.contact.address && (
+          <span>
+            <MapPin size={16} />
+            {data.contact.address}
+          </span>
+        )}
+        {data.contact.email && (
+          <a href={`mailto:${data.contact.email}`}>
+            <Mail size={16} />
+            {data.contact.email}
+          </a>
+        )}
+        {!isPlaceholderPhone(data.contact.phone) && (
+          <a href={`tel:${data.contact.phone.replace(/[^0-9+]/g, "")}`}>
+            <Phone size={16} />
+            {data.contact.phone}
+          </a>
+        )}
+        <small>
+          © {new Date().getFullYear()} {data.museumName}
+        </small>
       </address>
     </footer>
+  );
+}
+
+// Жинхэнэ <a href> холбоос: шинэ табд нээх, хуваалцах, хайлтын системд
+// харагдах боломжтой. Энгийн дарахад хуудас дахин ачаалахгүй шилжинэ.
+function NavLink({ to, navigate, children, ...rest }) {
+  return (
+    <a
+      href={to}
+      {...rest}
+      onClick={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        navigate(to);
+      }}
+    >
+      {children}
+    </a>
   );
 }
 
@@ -3945,7 +4105,7 @@ function NotFound({ navigate, title }) {
   return (
     <main className="notFound">
       <h1>{title}</h1>
-      <p>Админ хэсгээс мэдээлэл устсан эсвэл холбоос өөрчлөгдсөн байж болно.</p>
+      <p>Хуудас устсан эсвэл холбоос өөрчлөгдсөн байж болно.</p>
       <button className="primaryButton" onClick={() => navigate("/halls")}>
         <Layers3 size={18} />
         Танхим руу очих
@@ -3967,6 +4127,7 @@ function AdminPage(props) {
   const {
     data,
     adminLoggedIn,
+    adminCheck,
     unreadNotifications,
     authUser,
     email,
@@ -4121,16 +4282,29 @@ function AdminPage(props) {
         >
           <span className="adminBadge">
             <Lock size={18} />
-            Admin access
+            Админ
           </span>
           <h1>Админ нэвтрэх</h1>
           <p>
             Удирдлагын самбар зөвхөн баталгаажсан админ хэрэглэгч нэвтэрсний
             дараа нээгдэнэ.
           </p>
-          {authUser && (
-            <div className="adminNotice">
-              Firebase хэрэглэгч идэвхтэй боловч админ session идэвхгүй байна.
+          {authUser && adminCheck === "checking" && (
+            <div className="adminNotice">Админ эрхийг шалгаж байна...</div>
+          )}
+          {authUser && adminCheck === "denied" && (
+            <div className="adminNotice error">
+              {authUser.email} хэрэглэгч админ эрхгүй байна. Firebase Realtime
+              Database-д <code>admins/{authUser.uid}</code> = <code>true</code>{" "}
+              гэж нэмсний дараа дахин нэвтэрнэ үү.
+              <button
+                className="ghostButton full"
+                type="button"
+                onClick={logout}
+              >
+                <LogOut size={18} />
+                Гарах
+              </button>
             </div>
           )}
           {dbError && <div className="adminNotice error">{dbError}</div>}
@@ -4141,7 +4315,7 @@ function AdminPage(props) {
             autoComplete="username"
           />
           <TextField
-            label="Password"
+            label="Нууц үг"
             value={password}
             onChange={setPassword}
             type="password"
@@ -4165,21 +4339,21 @@ function AdminPage(props) {
   }
 
   const tabs = [
-    { key: "dashboard", label: "Overview", icon: LayoutDashboard },
-    { key: "halls", label: "Halls", icon: Layers3 },
-    { key: "exhibits", label: "Exhibits", icon: Sparkles },
-    { key: "about", label: "About pages", icon: Building2 },
-    { key: "education", label: "Education", icon: GraduationCap },
-    { key: "publications", label: "Publications", icon: BookOpen },
-    { key: "transparency", label: "Transparency", icon: FileText },
-    { key: "tickets", label: "Tickets", icon: Ticket },
+    { key: "dashboard", label: "Хянах самбар", icon: LayoutDashboard },
+    { key: "halls", label: "Танхим", icon: Layers3 },
+    { key: "exhibits", label: "Үзмэр", icon: Sparkles },
+    { key: "about", label: "Бидний тухай", icon: Building2 },
+    { key: "education", label: "Боловсрол", icon: GraduationCap },
+    { key: "publications", label: "Ном хэвлэл", icon: BookOpen },
+    { key: "transparency", label: "Ил тод байдал", icon: FileText },
+    { key: "tickets", label: "Тасалбар", icon: Ticket },
     { key: "arvr", label: "VR/AR", icon: Globe2 },
     { key: "seo", label: "SEO", icon: Globe2 },
-    { key: "media", label: "Media library", icon: ImageIcon },
-    { key: "site", label: "General site", icon: Settings },
-    { key: "loading", label: "Loading", icon: Loader2 },
+    { key: "media", label: "Медиа сан", icon: ImageIcon },
+    { key: "site", label: "Ерөнхий тохиргоо", icon: Settings },
+    { key: "loading", label: "Ачаалах дэлгэц", icon: Loader2 },
     { key: "news", label: "Мэдээ", icon: Newspaper },
-    { key: "backup", label: "Backup", icon: Database },
+    { key: "backup", label: "Нөөцлөлт", icon: Database },
   ];
 
   return (
@@ -4229,7 +4403,7 @@ function AdminPage(props) {
       <section className="adminContent">
         <div className="adminTop">
           <div>
-            <span className="sectionKicker">Control Center</span>
+            <span className="sectionKicker">Удирдлагын төв</span>
             <h1>{data.museumName}</h1>
             <p>
               {uploading
@@ -4245,7 +4419,7 @@ function AdminPage(props) {
               className={saving || uploading ? "savePill busy" : "savePill"}
             >
               <Save size={16} />
-              {saving || uploading ? "Working" : "Ready"}
+              {saving || uploading ? "Хадгалж байна" : "Бэлэн"}
             </span>
 
             <button
@@ -4301,7 +4475,7 @@ function AdminPage(props) {
                   label="Database rules"
                   value="Read public, write admin байх хэрэгтэй"
                 />
-                <Status label="Ticket fallback" value="localStorage enabled" />
+                <Status label="Захиалгын хадгалалт" value="ticketOrders (хаалттай)" />
                 <Status
                   label="Media upload"
                   value="Cloudinary preset ашиглана"
@@ -5604,7 +5778,7 @@ function AdminPage(props) {
             <div className="adminBlock">
               <div className="adminBlockHead">
                 <div>
-                  <span className="sectionKicker">QPay-ready checkout</span>
+                  <span className="sectionKicker">Тасалбарын тохиргоо</span>
                   <h2>Тасалбар ба төлбөр</h2>
                 </div>
                 <button
@@ -5630,10 +5804,11 @@ function AdminPage(props) {
                     checked={data.paymentSettings.mode !== "live"}
                     onChange={() => updatePaymentMode("demo")}
                   />
-                  <span>Demo mode</span>
+                  <span>Гараар баталгаажуулах</span>
                   <p>
-                    Бодит QPay credential шаардахгүй. QR үзүүлж, admin эсвэл
-                    тест товчоор төлөгдсөн болгоно.
+                    Зочин захиалга илгээнэ. Төлбөрийг касс дээр эсвэл
+                    шилжүүлгээр хүлээн авсны дараа админ «Төлсөн» болгоход
+                    цахим тасалбар идэвхжинэ.
                   </p>
                 </label>
                 <label
@@ -5705,7 +5880,7 @@ function AdminPage(props) {
               <div className="adminBlock">
                 <div className="adminBlockHead">
                   <div>
-                    <span className="sectionKicker">New ticket request</span>
+                    <span className="sectionKicker">Шинэ захиалга</span>
                     <h2>Мэдэгдэл</h2>
                   </div>
                   <button
@@ -5819,7 +5994,7 @@ function AdminPage(props) {
             <div className="adminBlock">
               <div className="adminBlockHead">
                 <div>
-                  <span className="sectionKicker">Orders</span>
+                  <span className="sectionKicker">Захиалгууд</span>
                   <h2>Тасалбарын захиалга</h2>
                 </div>
                 <div className="filterTabs">
@@ -6182,6 +6357,7 @@ function TextField({
   type = "text",
   required,
   min,
+  max,
   autoComplete,
 }) {
   return (
@@ -6191,6 +6367,7 @@ function TextField({
         type={type}
         value={value || ""}
         min={min}
+        max={max}
         required={required}
         autoComplete={autoComplete}
         onChange={(event) => onChange(event.target.value)}
