@@ -1,8 +1,12 @@
 import "./App.css";
-import { useEffect, useId, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { db, auth } from "./firebase";
 import { createQPayInvoice } from "./services/qpayService.js";
 import { qrSvgDataUrl } from "../utils/qrCode.js";
+import { initialLang, LANG_KEY, setLang, t, tx } from "./i18n.js";
+
+// Админ самбарын кодыг зөвхөн /admin нээгдэх үед ачаална.
+const AdminPage = lazy(() => import("./AdminPage.jsx"));
 
 import { get, onValue, ref, set, update } from "firebase/database";
 
@@ -355,6 +359,9 @@ const defaultData = {
     },
   ],
   arVrItems: [],
+  exhibitions: [],
+  introVideo: { title: "", titleEn: "", url: "" },
+  guides: [],
   news: [
     {
       title: "Боловсролын аяллын хүсэлтийг цахимаар авна",
@@ -390,6 +397,20 @@ function mediaList(value) {
   return safeArray(value)
     .map((item) => textValue(item))
     .filter(Boolean);
+}
+
+// Cloudinary-ийн зургийг тохирох хэмжээ, формат (WebP/AVIF), чанараар нь
+// дуудна. Бусад холбоосыг хэвээр нь үлдээнэ.
+function cdnImage(url = "", width = 1600) {
+  const value = String(url || "");
+  const marker = "/image/upload/";
+  if (!value.includes("res.cloudinary.com") || !value.includes(marker)) {
+    return value;
+  }
+  const [base, rest] = value.split(marker);
+  // Аль хэдийн хувиргалттай (жишээ нь w_ эсвэл f_) холбоосыг хөндөхгүй.
+  if (/^[a-z]{1,3}_[^/]*\//.test(rest)) return value;
+  return `${base}${marker}f_auto,q_auto,c_limit,w_${width}/${rest}`;
 }
 
 // Зөвхөн http(s) болон сайтын дотоод холбоосыг зөвшөөрнө
@@ -616,14 +637,6 @@ function exhibitPublicUrl(exhibit, floorIndex, hallIndex, exhibitIndex) {
   )}`;
 }
 
-function safeFileName(value, fallback = "exhibit-qr") {
-  const cleaned = textValue(value, fallback)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gi, "-")
-    .replace(/^-+|-+$/g, "");
-  return cleaned || fallback;
-}
-
 function stableHash(value) {
   const input = textValue(value);
   let hash = 0;
@@ -647,127 +660,11 @@ function fallbackExhibitId(floorIndex, hallIndex, exhibitIndex, exhibit = {}) {
   )}`;
 }
 
-async function downloadQrCode(url, title) {
-  try {
-    const response = await fetch(qrUrl(url, 900));
-    if (!response.ok) throw new Error("QR download failed");
-    const blob = await response.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = `${safeFileName(title)}-qr.png`;
-    anchor.click();
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    const anchor = document.createElement("a");
-    anchor.href = qrUrl(url, 900);
-    anchor.target = "_blank";
-    anchor.rel = "noreferrer";
-    anchor.click();
-  }
-}
-
-function printQrCode(url, title) {
-  const printWindow = window.open("", "_blank", "width=760,height=900");
-  if (!printWindow) return;
-  const doc = printWindow.document;
-  doc.open();
-  doc.write(
-    "<!doctype html><html><head><title>QR</title></head><body></body></html>"
-  );
-  doc.close();
-
-  const style = doc.createElement("style");
-  style.textContent = `
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: Arial, sans-serif; color: #171615; }
-    main { width: min(640px, 100% - 48px); text-align: center; }
-    img { width: 360px; height: 360px; max-width: 100%; }
-    h1 { font-size: 28px; margin: 0 0 14px; }
-    p { overflow-wrap: anywhere; color: #555; font-size: 14px; line-height: 1.5; }
-  `;
-  doc.head.appendChild(style);
-
-  const main = doc.createElement("main");
-  const heading = doc.createElement("h1");
-  heading.textContent = title || "Үзмэрийн QR код";
-  const image = doc.createElement("img");
-  image.src = qrUrl(url, 720);
-  image.alt = "QR код";
-  const link = doc.createElement("p");
-  link.textContent = url;
-  main.append(heading, image, link);
-  doc.body.appendChild(main);
-  image.onload = () => {
-    printWindow.focus();
-    printWindow.print();
-  };
-}
-
-function formatDate(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const pad = (number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function paymentStatusLabel(status) {
-  const value = textValue(status, "pending");
-  if (value === "paid" || value === "Баталгаажсан") return "Төлөгдсөн";
-  if (value === "cancelled" || value === "Цуцалсан") return "Цуцалсан";
-  return "Хүлээгдэж байна";
-}
-
 function paymentStatusKey(status) {
   const value = textValue(status, "pending");
   if (value === "paid" || value === "Баталгаажсан") return "paid";
   if (value === "cancelled" || value === "Цуцалсан") return "cancelled";
   return "pending";
-}
-
-function csvEscape(value) {
-  return `"${textValue(value).replace(/"/g, '""')}"`;
-}
-
-function exportOrdersCsv(orders) {
-  const header = [
-    "Order ID",
-    "Customer",
-    "Phone",
-    "Email",
-    "Ticket type",
-    "Quantity",
-    "Total amount",
-    "Payment status",
-    "Date",
-    "Created",
-  ];
-  const rows = safeArray(orders).map((order) => [
-    order.id,
-    order.name,
-    order.phone,
-    order.email,
-    order.ticketType,
-    order.quantity,
-    order.totalAmount,
-    paymentStatusLabel(order.paymentStatus),
-    order.date,
-    order.createdAt,
-  ]);
-  const csv = [header, ...rows]
-    .map((row) => row.map(csvEscape).join(","))
-    .join("\n");
-  const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `ticket-orders-${new Date()
-    .toISOString()
-    .slice(0, 10)}.csv`;
-  anchor.click();
-  URL.revokeObjectURL(url);
 }
 
 function getPathParts() {
@@ -933,9 +830,12 @@ function normalizeNotification(item = {}) {
 function normalizeEducation(item = {}) {
   return {
     title: textValue(item.title, "Боловсролын хөтөлбөр"),
+    titleEn: textValue(item.titleEn),
     audience: textValue(item.audience),
+    audienceEn: textValue(item.audienceEn),
     type: textValue(item.type),
     desc: textValue(item.desc),
+    descEn: textValue(item.descEn),
     resources: mediaList(item.resources),
     videos: mediaList(item.videos),
   };
@@ -1200,15 +1100,21 @@ function normalizeTransparency(item = {}) {
 function normalizeFloor(floor = {}, floorIndex = 0) {
   return {
     name: textValue(floor.name, "Давхар"),
+    nameEn: textValue(floor.nameEn),
     title: textValue(floor.title, "Давхрын танхимууд"),
+    titleEn: textValue(floor.titleEn),
     desc: textValue(floor.desc),
+    descEn: textValue(floor.descEn),
     image: textValue(floor.image),
     videos: mediaList(floor.videos),
     halls: safeArray(floor.halls).map((hall, hallIndex) => ({
       title: textValue(hall?.title, "Танхим"),
+      titleEn: textValue(hall?.titleEn),
       category: textValue(hall?.category, textValue(floor.name, "Танхим")),
       shortDesc: textValue(hall?.shortDesc, textValue(hall?.desc)),
+      shortDescEn: textValue(hall?.shortDescEn),
       desc: textValue(hall?.desc, textValue(hall?.shortDesc)),
+      descEn: textValue(hall?.descEn),
       images: mediaList(hall?.images),
       sidePhotos: mediaList(hall?.sidePhotos),
       videos: mediaList(hall?.videos),
@@ -1222,12 +1128,15 @@ function normalizeFloor(floor = {}, floorIndex = 0) {
           fallbackExhibitId(floorIndex, hallIndex, exhibitIndex, exhibit)
         ),
         title: textValue(exhibit?.title, "Үзмэр"),
+        titleEn: textValue(exhibit?.titleEn),
         category: textValue(exhibit?.category, "Үзмэр"),
         period: textValue(exhibit?.period),
         material: textValue(exhibit?.material),
         foundPlace: textValue(exhibit?.foundPlace),
         shortDesc: textValue(exhibit?.shortDesc, textValue(exhibit?.desc)),
+        shortDescEn: textValue(exhibit?.shortDescEn),
         desc: textValue(exhibit?.desc, textValue(exhibit?.shortDesc)),
+        descEn: textValue(exhibit?.descEn),
         images: mediaList(exhibit?.images),
         sidePhotos: mediaList(exhibit?.sidePhotos),
         videos: mediaList(exhibit?.videos),
@@ -1326,16 +1235,51 @@ function safeData(saved) {
     news: hasSaved
       ? safeArray(source.news).map((item) => ({
           title: textValue(item?.title, "Мэдээ"),
+          titleEn: textValue(item?.titleEn),
           desc: textValue(item?.desc),
+          descEn: textValue(item?.descEn),
           date: textValue(item?.date),
         }))
       : defaultData.news,
+    exhibitions: safeArray(source.exhibitions).map(normalizeExhibition),
+    introVideo: {
+      title: textValue(source.introVideo?.title),
+      titleEn: textValue(source.introVideo?.titleEn),
+      url: safeUrl(textValue(source.introVideo?.url)),
+    },
+    guides: safeArray(source.guides)
+      .map(normalizeGuide)
+      .filter((item) => item.url),
     ticketRequests: safeArray(source.ticketRequests).map(normalizeTicket),
     floors: floors.map(normalizeFloor),
   };
 }
 
+function normalizeExhibition(item = {}) {
+  return {
+    id: textValue(item.id, stableHash(`${item.title || ""}-${item.startDate || ""}`)),
+    title: textValue(item.title, "Үзэсгэлэн"),
+    titleEn: textValue(item.titleEn),
+    desc: textValue(item.desc),
+    descEn: textValue(item.descEn),
+    image: safeUrl(textValue(item.image)),
+    startDate: textValue(item.startDate),
+    endDate: textValue(item.endDate),
+  };
+}
+
+function normalizeGuide(item = {}) {
+  return {
+    id: textValue(item.id, stableHash(`${item.language || ""}-${item.url || ""}`)),
+    language: textValue(item.language, "Монгол"),
+    url: safeUrl(textValue(item.url)),
+  };
+}
+
 export default function App() {
+  const [lang, setLangState] = useState(initialLang);
+  // Энэ рендерийн бүх хүүхэд компонент t()/tx()-ээр сонгосон хэлийг уншина.
+  setLang(lang);
   const [data, setData] = useState(defaultData);
   const [loading, setLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1573,6 +1517,15 @@ export default function App() {
   useEffect(() => {
     document.title = normalizeSeo(data.seo || {}).title;
   }, [data.museumName, data.seo]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    try {
+      window.localStorage.setItem(LANG_KEY, lang);
+    } catch {
+      // хадгалах боломжгүй хөтөч
+    }
+  }, [lang]);
 
   useEffect(() => {
     const seo = normalizeSeo(data.seo || {});
@@ -2412,75 +2365,78 @@ export default function App() {
 
   if (isAdminPage) {
     return (
-      <AdminPage
-        data={{
-          ...data,
-          ticketRequests: mergeTickets(
-            ticketOrders,
-            safeArray(data.ticketRequests)
-          ),
-          notifications: adminNotifications,
-        }}
-        adminLoggedIn={adminLoggedIn}
-        adminCheck={adminCheck}
-        unreadNotifications={unreadNotifications}
-        authUser={authUser}
-        email={email}
-        password={password}
-        setEmail={setEmail}
-        setPassword={setPassword}
-        loginWithRole={loginWithRole}
-        logout={logout}
-        saveData={saveData}
-        saving={saving}
-        uploading={uploading}
-        dbStatus={dbStatus}
-        dbError={dbError}
-        navigate={navigate}
-        totalHalls={totalHalls}
-        totalExhibits={totalExhibits}
-        updateField={updateField}
-        updateNested={updateNested}
-        uploadLogo={uploadLogo}
-        uploadHero={uploadHero}
-        uploadLoaderMedia={uploadLoaderMedia}
-        addFloor={addFloor}
-        updateFloor={updateFloor}
-        deleteFloor={deleteFloor}
-        addHall={addHall}
-        updateHall={updateHall}
-        deleteHall={deleteHall}
-        addExhibit={addExhibit}
-        updateExhibit={updateExhibit}
-        deleteExhibit={deleteExhibit}
-        uploadFloorImage={uploadFloorImage}
-        uploadFloorVideos={uploadFloorVideos}
-        uploadHallMedia={uploadHallMedia}
-        uploadExhibitMedia={uploadExhibitMedia}
-        deleteMedia={deleteMedia}
-        addUrlMedia={addUrlMedia}
-        addItem={addItem}
-        updateItem={updateItem}
-        deleteItem={deleteItem}
-        markTicketPaid={markTicketPaid}
-        cancelTicketOrder={cancelTicketOrder}
-        markNotificationRead={markNotificationRead}
-        uploadEducationMedia={uploadEducationMedia}
-        uploadArVrMedia={uploadArVrMedia}
-        uploadSeoImage={uploadSeoImage}
-        uploadTimelineImage={uploadTimelineImage}
-        updateAboutPage={updateAboutPage}
-        uploadAboutImages={uploadAboutImages}
-        uploadAboutVideo={uploadAboutVideo}
-        uploadAboutDirectorImage={uploadAboutDirectorImage}
-        deleteAboutImage={deleteAboutImage}
-        uploadPublicationCover={uploadPublicationCover}
-        uploadPublicationFiles={uploadPublicationFiles}
-        uploadTransparencyFiles={uploadTransparencyFiles}
-        createBackup={createBackup}
-        restoreBackup={restoreBackup}
-        downloadBackup={downloadBackup}
-      />
+      <Suspense fallback={<LoadingScreen loader={data.loader} museumName={data.museumName} />}>
+        <AdminPage
+          data={{
+            ...data,
+            ticketRequests: mergeTickets(
+              ticketOrders,
+              safeArray(data.ticketRequests)
+            ),
+            notifications: adminNotifications,
+          }}
+          adminLoggedIn={adminLoggedIn}
+          adminCheck={adminCheck}
+          unreadNotifications={unreadNotifications}
+          authUser={authUser}
+          email={email}
+          password={password}
+          setEmail={setEmail}
+          setPassword={setPassword}
+          loginWithRole={loginWithRole}
+          logout={logout}
+          saveData={saveData}
+          saving={saving}
+          uploading={uploading}
+          dbStatus={dbStatus}
+          dbError={dbError}
+          navigate={navigate}
+          totalHalls={totalHalls}
+          totalExhibits={totalExhibits}
+          updateField={updateField}
+          updateNested={updateNested}
+          uploadMany={uploadMany}
+          uploadLogo={uploadLogo}
+          uploadHero={uploadHero}
+          uploadLoaderMedia={uploadLoaderMedia}
+          addFloor={addFloor}
+          updateFloor={updateFloor}
+          deleteFloor={deleteFloor}
+          addHall={addHall}
+          updateHall={updateHall}
+          deleteHall={deleteHall}
+          addExhibit={addExhibit}
+          updateExhibit={updateExhibit}
+          deleteExhibit={deleteExhibit}
+          uploadFloorImage={uploadFloorImage}
+          uploadFloorVideos={uploadFloorVideos}
+          uploadHallMedia={uploadHallMedia}
+          uploadExhibitMedia={uploadExhibitMedia}
+          deleteMedia={deleteMedia}
+          addUrlMedia={addUrlMedia}
+          addItem={addItem}
+          updateItem={updateItem}
+          deleteItem={deleteItem}
+          markTicketPaid={markTicketPaid}
+          cancelTicketOrder={cancelTicketOrder}
+          markNotificationRead={markNotificationRead}
+          uploadEducationMedia={uploadEducationMedia}
+          uploadArVrMedia={uploadArVrMedia}
+          uploadSeoImage={uploadSeoImage}
+          uploadTimelineImage={uploadTimelineImage}
+          updateAboutPage={updateAboutPage}
+          uploadAboutImages={uploadAboutImages}
+          uploadAboutVideo={uploadAboutVideo}
+          uploadAboutDirectorImage={uploadAboutDirectorImage}
+          deleteAboutImage={deleteAboutImage}
+          uploadPublicationCover={uploadPublicationCover}
+          uploadPublicationFiles={uploadPublicationFiles}
+          uploadTransparencyFiles={uploadTransparencyFiles}
+          createBackup={createBackup}
+          restoreBackup={restoreBackup}
+          downloadBackup={downloadBackup}
+        />
+      </Suspense>
     );
   }
 
@@ -2488,6 +2444,8 @@ export default function App() {
     <div className="App">
       <PublicSiteHeader
         data={data}
+        lang={lang}
+        onLangChange={setLangState}
         menuOpen={menuOpen}
         setMenuOpen={setMenuOpen}
         navigate={navigate}
@@ -2554,7 +2512,7 @@ function LoadingScreen({ loader, museumName }) {
           playsInline
         />
       ) : loader.image ? (
-        <img className="loaderMedia" src={loader.image} alt={museumName} />
+        <img className="loaderMedia" src={cdnImage(loader.image, 1920)} alt={museumName} />
       ) : null}
       <div className="loaderPanel">
         <div className="loaderMark">
@@ -2572,6 +2530,8 @@ function LoadingScreen({ loader, museumName }) {
 
 function PublicSiteHeader({
   data,
+  lang,
+  onLangChange,
   menuOpen,
   setMenuOpen,
   navigate,
@@ -2579,51 +2539,71 @@ function PublicSiteHeader({
   page,
 }) {
   const aboutItems = [
-    { label: "Мэндчилгээ", path: "/about/greeting" },
-    { label: "Музейн бүтэц", path: "/about/structure" },
-    { label: "Зохион байгуулалт", path: "/about/organization" },
-    { label: "Товч танилцуулга", path: "/about/intro" },
+    { label: t("Мэндчилгээ"), path: "/about/greeting" },
+    { label: t("Музейн бүтэц"), path: "/about/structure" },
+    { label: t("Зохион байгуулалт"), path: "/about/organization" },
+    { label: t("Товч танилцуулга"), path: "/about/intro" },
   ];
   const navItems = [
-    { label: "ТАНХИМ", path: "/halls", key: "halls", icon: Layers3 },
+    { label: t("ТАНХИМ"), path: "/halls", key: "halls", icon: Layers3 },
     {
-      label: "БОЛОВСРОЛЫН ХӨТӨЛБӨР",
+      label: t("БОЛОВСРОЛЫН ХӨТӨЛБӨР"),
       path: "/education",
       key: "education",
       icon: GraduationCap,
     },
     {
-      label: "НОМ ХЭВЛЭЛ",
+      label: t("НОМ ХЭВЛЭЛ"),
       path: "/publications",
       key: "publications",
       icon: BookOpen,
     },
     {
-      label: "ИЛ ТОД БАЙДАЛ",
+      label: t("ИЛ ТОД БАЙДАЛ"),
       path: "/transparency",
       key: "transparency",
       icon: FileText,
     },
-    { label: "ЦАХИМ ТАСАЛБАР", path: "/ticket", key: "ticket", icon: Ticket },
-    { label: "VR/AR ҮЗМЭР", path: "/vr-ar", key: "vr-ar", icon: Globe2 },
+    { label: t("ЦАХИМ ТАСАЛБАР"), path: "/ticket", key: "ticket", icon: Ticket },
+    { label: t("VR/AR ҮЗМЭР"), path: "/vr-ar", key: "vr-ar", icon: Globe2 },
   ];
 
   return (
     <header className={`siteHeader ${scrolled ? "scrolled" : ""}`}>
       <NavLink to="/" navigate={navigate} className="brand asButton">
         <span className="brandMark" style={{ background: data.logoBg }}>
-          {data.logo ? <img src={data.logo} alt="" /> : "ХМ"}
+          {data.logo ? <img src={cdnImage(data.logo, 200)} alt="" /> : t("ХМ")}
         </span>
         <span>
-          <strong>{data.museumName}</strong>
-          <small>{data.slogan}</small>
+          <strong>{tx(data, "museumName")}</strong>
+          <small>{t(tx(data, "slogan"))}</small>
         </span>
       </NavLink>
+
+      <div className="langSwitch" role="group" aria-label={t("Хэл сонгох")}>
+        <button
+          type="button"
+          className={lang === "mn" ? "active" : ""}
+          aria-pressed={lang === "mn"}
+          onClick={() => onLangChange("mn")}
+        >
+          МН
+        </button>
+        <button
+          type="button"
+          className={lang === "en" ? "active" : ""}
+          aria-pressed={lang === "en"}
+          onClick={() => onLangChange("en")}
+          lang="en"
+        >
+          EN
+        </button>
+      </div>
 
       <button
         className="iconButton menuButton"
         onClick={() => setMenuOpen(!menuOpen)}
-        aria-label="Цэс"
+        aria-label={t("Цэс")}
         aria-expanded={menuOpen}
       >
         {menuOpen ? <X size={22} /> : <Menu size={22} />}
@@ -2633,8 +2613,7 @@ function PublicSiteHeader({
         <div className="navDropdown">
           <button className={page === "about" ? "active" : ""} type="button">
             <Building2 size={17} />
-            БИДНИЙ ТУХАЙ
-            <ChevronDown size={15} />
+            {t("БИДНИЙ ТУХАЙ")}<ChevronDown size={15} />
           </button>
           <div className="dropdownMenu">
             {aboutItems.map((item) => (
@@ -2685,65 +2664,64 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
       <section
         className="hero"
         style={{
-          backgroundImage: `url("${data.heroImage || museumImages.hero}")`,
+          backgroundImage: `url("${cdnImage(data.heroImage || museumImages.hero, 1920)}")`,
         }}
       >
         <div className="heroContent">
           <span className="eyebrow">
             <Sparkles size={16} />
-            {data.slogan}
+            {t(tx(data, "slogan"))}
           </span>
-          <h1>{data.heroTitle}</h1>
-          <p>{data.heroText}</p>
+          <h1>{tx(data, "heroTitle")}</h1>
+          <p>{tx(data, "heroText")}</p>
           <div className="heroActions">
             <button
               className="primaryButton"
               onClick={() => navigate("/ticket")}
             >
               <Ticket size={18} />
-              Тасалбар захиалах
-            </button>
+              {t("Тасалбар захиалах")}</button>
             <button className="ghostButton" onClick={() => navigate("/halls")}>
               <Layers3 size={18} />
-              Танхим үзэх
-            </button>
+              {t("Танхим үзэх")}</button>
           </div>
         </div>
       </section>
 
-      <section className="metricBand" aria-label="Музейн үзүүлэлт">
-        <Metric value={data.floors.length} label="Давхар" icon={Building2} />
-        <Metric value={totalHalls} label="Танхим" icon={Layers3} />
-        <Metric value={totalExhibits} label="Үзмэр" icon={Sparkles} />
+      <InfoStrip data={data} />
+
+      <section className="metricBand" aria-label={t("Музейн үзүүлэлт")}>
+        <Metric value={data.floors.length} label={t("Давхар")} icon={Building2} />
+        <Metric value={totalHalls} label={t("Танхим")} icon={Layers3} />
+        <Metric value={totalExhibits} label={t("Үзмэр")} icon={Sparkles} />
         <Metric
           value={safeArray(data.educationPrograms).length}
-          label="Хөтөлбөр"
+          label={t("Хөтөлбөр")}
           icon={GraduationCap}
         />
       </section>
 
       <section className="sectionSplit aboutOnly" id="about">
         <div>
-          <span className="sectionKicker">Танилцуулга</span>
+          <span className="sectionKicker">{t("Танилцуулга")}</span>
           <h2>
-            Өв соёлыг судалгаа, боловсрол, орчин үеийн туршлагатай холбох орон
-            зай
-          </h2>
+            {t("Өв соёлыг судалгаа, боловсрол, орчин үеийн туршлагатай холбох орон зай")}</h2>
         </div>
         <div>
-          <p>{data.about}</p>
+          <p>{tx(data, "about")}</p>
         </div>
       </section>
+
+      <ExhibitionsSection exhibitions={data.exhibitions} />
 
       <section className="sectionWrap">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Танхим</span>
-            <h2>Онцлох танхимууд</h2>
+            <span className="sectionKicker">{t("Танхим")}</span>
+            <h2>{t("Онцлох танхимууд")}</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/halls")}>
-            Бүгдийг харах
-            <ChevronRight size={18} />
+            {t("Бүгдийг харах")}<ChevronRight size={18} />
           </button>
         </div>
 
@@ -2755,12 +2733,12 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
               onClick={() => navigate(`/hall/${floorIndex}/${hallIndex}`)}
             >
               <img
-                src={hall.images?.[0] || floor.image || museumImages.halls}
-                alt={hall.title}
+                src={cdnImage(hall.images?.[0] || floor.image || museumImages.halls, 1600)}
+                alt={tx(hall, "title")}
               />
-              <span>{floor.name}</span>
-              <h3>{hall.title}</h3>
-              <p>{hall.shortDesc || hall.desc}</p>
+              <span>{tx(floor, "name")}</span>
+              <h3>{tx(hall, "title")}</h3>
+              <p>{tx(hall, "shortDesc") || tx(hall, "desc")}</p>
             </button>
           ))}
         </div>
@@ -2769,12 +2747,11 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
       <section className="sectionWrap">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Боловсрол</span>
-            <h2>Боловсролын хөтөлбөр</h2>
+            <span className="sectionKicker">{t("Боловсрол")}</span>
+            <h2>{t("Боловсролын хөтөлбөр")}</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/education")}>
-            Хөтөлбөрүүд
-            <ChevronRight size={18} />
+            {t("Хөтөлбөрүүд")}<ChevronRight size={18} />
           </button>
         </div>
         <EducationGrid programs={data.educationPrograms} />
@@ -2784,18 +2761,18 @@ function HomePage({ data, totalHalls, totalExhibits, navigate }) {
         <section className="sectionWrap compactTop">
           <div className="sectionHeader">
             <div>
-              <span className="sectionKicker">Дижитал үзмэр</span>
-              <h2>VR/AR үзмэр</h2>
+              <span className="sectionKicker">{t("Дижитал үзмэр")}</span>
+              <h2>{t("VR/AR үзмэр")}</h2>
             </div>
             <button className="textButton" onClick={() => navigate("/vr-ar")}>
-              Бүгдийг үзэх
-              <ChevronRight size={18} />
+              {t("Бүгдийг үзэх")}<ChevronRight size={18} />
             </button>
           </div>
           <ArVrGrid items={publicArVrItems.slice(0, 3)} compact />
         </section>
       )}
 
+      <MuseumIntroSection video={data.introVideo} guides={data.guides} />
       <VisitSection visit={data.visit} />
       <NewsSection news={data.news} />
     </main>
@@ -2812,11 +2789,11 @@ function Metric({ value, label, icon: Icon }) {
   );
 }
 
-function PageHero({ title, text, image, eyebrow = "Цахим музей" }) {
+function PageHero({ title, text, image, eyebrow = t("Цахим музей") }) {
   return (
     <section
       className="pageHero"
-      style={{ backgroundImage: `url("${image || museumImages.halls}")` }}
+      style={{ backgroundImage: `url("${cdnImage(image || museumImages.halls, 1920)}")` }}
     >
       <div>
         <span className="eyebrow">
@@ -2871,7 +2848,7 @@ function AboutMedia({ content }) {
         <div className="aboutImageGrid">
           {images.map((image, index) => (
             <img
-              src={image}
+              src={cdnImage(image, 480)}
               alt={`${content.title} ${index + 1}`}
               key={`${image}-${index}`}
             />
@@ -2887,7 +2864,7 @@ function AboutPage({ data, section, navigate }) {
   const content = data.aboutPages[current] || data.aboutPages.greeting;
   if (content?.published === false) {
     return (
-      <NotFound navigate={navigate} title="Мэдээлэл нийтлэгдээгүй байна" />
+      <NotFound navigate={navigate} title={t("Мэдээлэл нийтлэгдээгүй байна")} />
     );
   }
   if (current === "structure") {
@@ -2915,15 +2892,15 @@ function GreetingPage({ content }) {
         title={content.title}
         text={
           content.subtitle ||
-          "Музейн алсын хараа, үнэт зүйл, олон нийтэд чиглэсэн үйл ажиллагааны мэндчилгээ."
+          t("Музейн алсын хараа, үнэт зүйл, олон нийтэд чиглэсэн үйл ажиллагааны мэндчилгээ.")
         }
         image={content.image || museumImages.gallery}
-        eyebrow="Бидний тухай"
+        eyebrow={t("Бидний тухай")}
       />
       <section className="directorLayout">
         <div className="directorImage">
           <img
-            src={content.image || museumImages.gallery}
+            src={cdnImage(content.image || museumImages.gallery, 1600)}
             alt={content.directorName}
           />
         </div>
@@ -2944,8 +2921,8 @@ function StructurePage({ content }) {
   return (
     <main>
       <section className="articleHero">
-        <span className="sectionKicker">Бидний тухай</span>
-        <h1>{content.title || "МУЗЕЙН БҮТЭЦ"}</h1>
+        <span className="sectionKicker">{t("Бидний тухай")}</span>
+        <h1>{content.title || t("МУЗЕЙН БҮТЭЦ")}</h1>
         {content.subtitle && <p>{content.subtitle}</p>}
       </section>
       <section className="articleShell">
@@ -2962,7 +2939,7 @@ function OrganizationPage({ content }) {
   return (
     <main>
       <section className="articleHero">
-        <span className="sectionKicker">Бидний тухай</span>
+        <span className="sectionKicker">{t("Бидний тухай")}</span>
         <h1>{content.title}</h1>
         <p>{content.subtitle || content.description}</p>
       </section>
@@ -3011,7 +2988,7 @@ function IntroTimelinePage({ content, slides, navigate }) {
   return (
     <main>
       <section className="articleHero">
-        <span className="sectionKicker">Бидний тухай</span>
+        <span className="sectionKicker">{t("Бидний тухай")}</span>
         <h1>{content.title}</h1>
         <p>{content.subtitle}</p>
       </section>
@@ -3024,15 +3001,14 @@ function IntroTimelinePage({ content, slides, navigate }) {
       <section className="timelineShell">
         <div className="timelineSlide">
           <div className="timelineMedia">
-            <img src={active.image || museumImages.halls} alt={active.title} />
+            <img src={cdnImage(active.image || museumImages.halls, 1600)} alt={tx(active, "title")} />
           </div>
           <article>
             <span className="timelineYear">{active.year}</span>
-            <h2>{active.title}</h2>
-            <p>{active.desc}</p>
+            <h2>{tx(active, "title")}</h2>
+            <p>{tx(active, "desc")}</p>
             <button className="textButton" onClick={() => navigate("/halls")}>
-              Танхим үзэх
-              <ChevronRight size={18} />
+              {t("Танхим үзэх")}<ChevronRight size={18} />
             </button>
           </article>
         </div>
@@ -3040,7 +3016,7 @@ function IntroTimelinePage({ content, slides, navigate }) {
           <button
             onClick={() => move(-1)}
             type="button"
-            aria-label="Өмнөх слайд"
+            aria-label={t("Өмнөх слайд")}
           >
             <ArrowLeft size={18} />
           </button>
@@ -3051,14 +3027,14 @@ function IntroTimelinePage({ content, slides, navigate }) {
                 className={index === current ? "active" : ""}
                 onClick={() => setCurrent(index)}
                 type="button"
-                aria-label={`${slide.year} слайд`}
+                aria-label={`${slide.year} ${t("слайд")}`}
               />
             ))}
           </div>
           <button
             onClick={() => move(1)}
             type="button"
-            aria-label="Дараагийн слайд"
+            aria-label={t("Дараагийн слайд")}
           >
             <ChevronRight size={18} />
           </button>
@@ -3073,29 +3049,29 @@ function PublicationsPage({ data, navigate }) {
   return (
     <main>
       <PageHero
-        title="Ном хэвлэл"
-        text="Судалгааны эмхэтгэл, үзэсгэлэнгийн каталог, боловсролын материал болон музейн хэвлэмэл эх сурвалж."
+        title={t("Ном хэвлэл")}
+        text={t("Судалгааны эмхэтгэл, үзэсгэлэнгийн каталог, боловсролын материал болон музейн хэвлэмэл эх сурвалж.")}
         image={museumImages.gallery}
-        eyebrow="Ном хэвлэл"
+        eyebrow={t("Ном хэвлэл")}
       />
       <section className="sectionWrap compactTop">
         <div className="publicationGrid">
           {publications.map((item, index) => (
             <button
               className="publicationCard"
-              key={item.id || `${item.title}-${index}`}
+              key={item.id || `${tx(item, "title")}-${index}`}
               onClick={() =>
                 navigate(`/publication/${encodeURIComponent(item.id)}`)
               }
             >
               <img
-                src={item.coverImage || museumImages.gallery}
-                alt={item.title}
+                src={cdnImage(item.coverImage || museumImages.gallery, 1600)}
+                alt={tx(item, "title")}
               />
-              <span>{item.year || item.date || "Ном хэвлэл"}</span>
-              <h2>{item.title}</h2>
-              <strong>{item.category}</strong>
-              <p>{item.desc}</p>
+              <span>{item.year || item.date || t("Ном хэвлэл")}</span>
+              <h2>{tx(item, "title")}</h2>
+              <strong>{tx(item, "category")}</strong>
+              <p>{tx(item, "desc")}</p>
             </button>
           ))}
         </div>
@@ -3106,7 +3082,7 @@ function PublicationsPage({ data, navigate }) {
 
 function PublicationDetailPage({ item, navigate }) {
   if (!item || item.published === false) {
-    return <NotFound navigate={navigate} title="Ном хэвлэл олдсонгүй" />;
+    return <NotFound navigate={navigate} title={t("Ном хэвлэл олдсонгүй")} />;
   }
 
   const primaryPdf = safeArray(item.files).find((file) => file.type === "pdf");
@@ -3114,8 +3090,8 @@ function PublicationDetailPage({ item, navigate }) {
   return (
     <main>
       <DetailHero
-        eyebrow={item.category}
-        title={item.title}
+        eyebrow={tx(item, "category")}
+        title={tx(item, "title")}
         text={`${item.year || item.date || ""} ${
           item.author ? `• ${item.author}` : ""
         }`}
@@ -3124,15 +3100,15 @@ function PublicationDetailPage({ item, navigate }) {
       />
       <section className="publicationDetail">
         <div className="publicationCover">
-          <img src={item.coverImage || museumImages.gallery} alt={item.title} />
+          <img src={cdnImage(item.coverImage || museumImages.gallery, 1600)} alt={tx(item, "title")} />
         </div>
         <article className="articlePanel">
-          <span className="sectionKicker">{item.category}</span>
-          <h2>{item.title}</h2>
+          <span className="sectionKicker">{tx(item, "category")}</span>
+          <h2>{tx(item, "title")}</h2>
           <div className="metaGrid">
-            <Meta label="Он" value={item.year || item.date} />
-            <Meta label="Зохиогч / редактор" value={item.author} />
-            <Meta label="Ангилал" value={item.category} />
+            <Meta label={t("Он")} value={item.year || item.date} />
+            <Meta label={t("Зохиогч / редактор")} value={item.author} />
+            <Meta label={t("Ангилал")} value={tx(item, "category")} />
           </div>
           <RichText text={item.fullDesc || item.desc} />
           <PublicationActions files={item.files} primaryPdf={primaryPdf} />
@@ -3155,14 +3131,12 @@ function PublicationActions({ files, primaryPdf }) {
             rel="noreferrer"
           >
             <Eye size={17} />
-            PDF харах
-          </a>
+            {t("PDF харах")}</a>
         )}
         {list[0] && (
           <a className="ghostButton" href={list[0].url} download>
             <Download size={17} />
-            Татах
-          </a>
+            {t("Татах")}</a>
         )}
         {list[0] && (
           <a
@@ -3172,11 +3146,10 @@ function PublicationActions({ files, primaryPdf }) {
             rel="noreferrer"
           >
             <ExternalLink size={17} />
-            Баримт нээх
-          </a>
+            {t("Баримт нээх")}</a>
         )}
       </div>
-      <DocumentLinks items={list} title="Хавсралт файлууд" />
+      <DocumentLinks items={list} title={t("Хавсралт файлууд")} />
     </div>
   );
 }
@@ -3186,23 +3159,23 @@ function TransparencyPage({ data }) {
   return (
     <main>
       <PageHero
-        title="Ил тод байдал"
-        text="Музейн үйл ажиллагаа, тайлан, зар, худалдан авалт болон олон нийтэд нээлттэй мэдээлэл."
+        title={t("Ил тод байдал")}
+        text={t("Музейн үйл ажиллагаа, тайлан, зар, худалдан авалт болон олон нийтэд нээлттэй мэдээлэл.")}
         image={museumImages.halls}
-        eyebrow="Ил тод байдал"
+        eyebrow={t("Ил тод байдал")}
       />
       <section className="sectionWrap compactTop">
         <div className="transparencyGrid">
           {items.map((item, index) => (
             <article
               className="transparencyCard"
-              key={`${item.title}-${index}`}
+              key={`${tx(item, "title")}-${index}`}
             >
               <span>{item.category || String(index + 1).padStart(2, "0")}</span>
-              <h2>{item.title}</h2>
+              <h2>{tx(item, "title")}</h2>
               <time>{item.date}</time>
-              <p>{item.desc}</p>
-              <DocumentLinks items={item.files} title="Файлууд" />
+              <p>{tx(item, "desc")}</p>
+              <DocumentLinks items={item.files} title={t("Файлууд")} />
             </article>
           ))}
         </div>
@@ -3217,8 +3190,8 @@ function HallsPage({ data, selectedFloor, setSelectedFloor, navigate }) {
   return (
     <main>
       <PageHero
-        title="Танхим ба үзмэрийн аялал"
-        text="Давхар бүрийн танхим, үзмэр, зураг, видео, аудио болон баримт бичгийн мэдээлэлтэй танилцана уу."
+        title={t("Танхим ба үзмэрийн аялал")}
+        text={t("Давхар бүрийн танхим, үзмэр, зураг, видео, аудио болон баримт бичгийн мэдээлэлтэй танилцана уу.")}
         image={data.hallsHeroImage || museumImages.halls}
       />
 
@@ -3231,7 +3204,7 @@ function HallsPage({ data, selectedFloor, setSelectedFloor, navigate }) {
               onClick={() => setSelectedFloor(index)}
             >
               <Building2 size={17} />
-              {item.name}
+              {tx(item, "name")}
             </button>
           ))}
         </div>
@@ -3239,26 +3212,25 @@ function HallsPage({ data, selectedFloor, setSelectedFloor, navigate }) {
         {floor ? (
           <div className="floorFeature">
             <div className="floorMedia">
-              <img src={floor.image || data.hallsHeroImage} alt={floor.title} />
+              <img src={cdnImage(floor.image || data.hallsHeroImage, 1600)} alt={tx(floor, "title")} />
             </div>
             <div className="floorText">
-              <span className="sectionKicker">{floor.name}</span>
-              <h2>{floor.title}</h2>
-              <p>{floor.desc}</p>
+              <span className="sectionKicker">{tx(floor, "name")}</span>
+              <h2>{tx(floor, "title")}</h2>
+              <p>{tx(floor, "desc")}</p>
               <div className="miniStats">
-                <span>{safeArray(floor.halls).length} танхим</span>
+                <span>{safeArray(floor.halls).length} {" "}{t("танхим")}</span>
                 <span>
                   {safeArray(floor.halls).reduce(
                     (sum, hall) => sum + safeArray(hall.exhibits).length,
                     0
                   )}{" "}
-                  үзмэр
-                </span>
+                  {t("үзмэр")}</span>
               </div>
             </div>
           </div>
         ) : (
-          <EmptyState title="Давхар бүртгэгдээгүй байна." />
+          <EmptyState title={t("Давхар бүртгэгдээгүй байна.")} />
         )}
 
         <div className="hallGrid wide">
@@ -3269,12 +3241,12 @@ function HallsPage({ data, selectedFloor, setSelectedFloor, navigate }) {
               onClick={() => navigate(`/hall/${selectedFloor}/${hallIndex}`)}
             >
               <img
-                src={hall.images?.[0] || floor.image || museumImages.halls}
-                alt={hall.title}
+                src={cdnImage(hall.images?.[0] || floor.image || museumImages.halls, 1600)}
+                alt={tx(hall, "title")}
               />
-              <span>{safeArray(hall.exhibits).length} үзмэр</span>
-              <h3>{hall.title}</h3>
-              <p>{hall.shortDesc || hall.desc}</p>
+              <span>{safeArray(hall.exhibits).length} {" "}{t("үзмэр")}</span>
+              <h3>{tx(hall, "title")}</h3>
+              <p>{tx(hall, "shortDesc") || tx(hall, "desc")}</p>
             </button>
           ))}
         </div>
@@ -3287,39 +3259,36 @@ function EducationPage({ data, navigate }) {
   return (
     <main>
       <PageHero
-        title="Боловсролын хөтөлбөр"
-        text="Музейн хичээл, сургуулийн хамтын ажиллагаа, сургалтын хэрэглэгдэхүүн, багшийн сургалт, дижитал өвийн хичээлүүд."
+        title={t("Боловсролын хөтөлбөр")}
+        text={t("Музейн хичээл, сургуулийн хамтын ажиллагаа, сургалтын хэрэглэгдэхүүн, багшийн сургалт, дижитал өвийн хичээлүүд.")}
         image={data.educationHeroImage || museumImages.education}
-        eyebrow="Боловсрол"
+        eyebrow={t("Боловсрол")}
       />
       <section className="sectionSplit educationIntro">
         <div>
-          <span className="sectionKicker">Музейн боловсрол</span>
-          <h2>Сургуулийн хөтөлбөрийг музейн бодит эх сурвалжтай холбож өгнө</h2>
+          <span className="sectionKicker">{t("Музейн боловсрол")}</span>
+          <h2>{t("Сургуулийн хөтөлбөрийг музейн бодит эх сурвалжтай холбож өгнө")}</h2>
         </div>
         <div>
           <p>
-            Хэнтий аймгийн музей нь багш, сурагч, эцэг эх, судлаачдад зориулсан
-            танхимын болон цахим сургалтын хэлбэрүүдийг санал болгодог.
-          </p>
+            {t("Хэнтий аймгийн музей нь багш, сурагч, эцэг эх, судлаачдад зориулсан танхимын болон цахим сургалтын хэлбэрүүдийг санал болгодог.")}</p>
           <div className="educationPillGrid">
-            <span>Сургуулийн хамтын ажиллагаа</span>
-            <span>Музейн хичээл</span>
-            <span>Сургалтын хэрэглэгдэхүүн</span>
-            <span>Дижитал өвийн хичээл</span>
-            <span>Багшийн сургалт</span>
+            <span>{t("Сургуулийн хамтын ажиллагаа")}</span>
+            <span>{t("Музейн хичээл")}</span>
+            <span>{t("Сургалтын хэрэглэгдэхүүн")}</span>
+            <span>{t("Дижитал өвийн хичээл")}</span>
+            <span>{t("Багшийн сургалт")}</span>
           </div>
         </div>
       </section>
       <section className="sectionWrap compactTop">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Хөтөлбөр</span>
-            <h2>Хөтөлбөрүүд</h2>
+            <span className="sectionKicker">{t("Хөтөлбөр")}</span>
+            <h2>{t("Хөтөлбөрүүд")}</h2>
           </div>
           <button className="textButton" onClick={() => navigate("/ticket")}>
-            Хүсэлт илгээх
-            <ChevronRight size={18} />
+            {t("Хүсэлт илгээх")}<ChevronRight size={18} />
           </button>
         </div>
         <EducationGrid programs={data.educationPrograms} detailed />
@@ -3332,18 +3301,18 @@ function EducationGrid({ programs, detailed = false }) {
   return (
     <div className="educationGrid">
       {safeArray(programs).map((program, index) => (
-        <article className="programCard" key={`${program.title}-${index}`}>
+        <article className="programCard" key={`${tx(program, "title")}-${index}`}>
           <span>
             <BookOpen size={18} />
-            {program.type || "Хөтөлбөр"}
+            {program.type || t("Хөтөлбөр")}
           </span>
-          <h3>{program.title}</h3>
-          <p>{program.desc}</p>
-          <strong>{program.audience}</strong>
+          <h3>{tx(program, "title")}</h3>
+          <p>{tx(program, "desc")}</p>
+          <strong>{tx(program, "audience")}</strong>
           {detailed && (
             <>
-              <DocumentLinks items={program.resources} title="Хэрэглэгдэхүүн" />
-              <MediaSection videos={program.videos} title="Сургалтын видео" />
+              <DocumentLinks items={program.resources} title={t("Хэрэглэгдэхүүн")} />
+              <MediaSection videos={program.videos} title={t("Сургалтын видео")} />
             </>
           )}
         </article>
@@ -3370,38 +3339,35 @@ function ArVrPage({ data }) {
   return (
     <main>
       <PageHero
-        title="VR/AR үзмэр"
-        text="360 видео, виртуал аялал, 3D загвар болон AR үзмэрийг нэг дор үзэх боломжтой."
+        title={t("VR/AR үзмэр")}
+        text={t("360 видео, виртуал аялал, 3D загвар болон AR үзмэрийг нэг дор үзэх боломжтой.")}
         image={data.arVrHeroImage || museumImages.vr}
-        eyebrow="Дижитал өв"
+        eyebrow={t("Дижитал өв")}
       />
       <section className="sectionWrap compactTop">
         <div className="sectionHeader">
           <div>
-            <span className="sectionKicker">Дижитал үзмэр</span>
-            <h2>VR/AR үзмэр</h2>
+            <span className="sectionKicker">{t("Дижитал үзмэр")}</span>
+            <h2>{t("VR/AR үзмэр")}</h2>
           </div>
         </div>
         <div className="vrHeadsetGuide">
           <div>
             <span>Meta Quest / Pico</span>
-            <h3>VR нүдний шилээр үзэх бол энэ хуудсыг төхөөрөмжийн хөтчөөр нээнэ.</h3>
+            <h3>{t("VR нүдний шилээр үзэх бол энэ хуудсыг төхөөрөмжийн хөтчөөр нээнэ.")}</h3>
             <p>
-              Компьютер, утсан дээр үзмэр шууд тоглогдоно. VR нүдний шилэн дээр
-              «VR төхөөрөмжөөр үзэх» товчийг дараад бүтэн дэлгэцийн горимд
-              шилжинэ.
-            </p>
+              {t("Компьютер, утсан дээр үзмэр шууд тоглогдоно. VR нүдний шилэн дээр «VR төхөөрөмжөөр үзэх» товчийг дараад бүтэн дэлгэцийн горимд шилжинэ.")}</p>
           </div>
           <div className="vrGuideSteps">
-            <span>1. Хуудсыг нээх</span>
-            <span>2. Үзмэрээ сонгох</span>
-            <span>3. Бүтэн дэлгэцээр үзэх</span>
+            <span>{t("1. Хуудсыг нээх")}</span>
+            <span>{t("2. Үзмэрээ сонгох")}</span>
+            <span>{t("3. Бүтэн дэлгэцээр үзэх")}</span>
           </div>
         </div>
         {publicItems.length ? (
           <ArVrGrid items={publicItems} />
         ) : (
-          <EmptyState title="Дижитал үзмэр удахгүй нэмэгдэнэ." />
+          <EmptyState title={t("Дижитал үзмэр удахгүй нэмэгдэнэ.")} />
         )}
       </section>
     </main>
@@ -3413,7 +3379,7 @@ function ArVrGrid({ items, compact = false }) {
   return (
     <div className={compact ? "arVrGrid compact" : "arVrGrid"}>
       {playableItems.map((item, index) => (
-        <ArVrCard item={item} index={index} key={`${item.title}-${index}`} />
+        <ArVrCard item={item} index={index} key={`${tx(item, "title")}-${index}`} />
       ))}
     </div>
   );
@@ -3429,14 +3395,14 @@ function ArVrCard({ item, index }) {
   const directImage = isDirectImage(mediaUrl);
   const youtube = isYoutube(mediaUrl);
   const mediaLabel = model3d
-    ? "3D загвар"
+    ? t("3D загвар")
     : youtube
-    ? "360 видео"
+    ? t("360 видео")
     : directVideo
-    ? "360 видео"
+    ? t("360 видео")
     : directImage
-    ? "360 зураг"
-    : "Медиа";
+    ? t("360 зураг")
+    : t("Медиа");
   // Админаас англиар оруулсан төрлийн нэрийн оронд монгол шошго харуулна.
   const typeLabel = /[а-яөүё]/i.test(textValue(item.type))
     ? item.type
@@ -3463,11 +3429,9 @@ function ArVrCard({ item, index }) {
           >
             <div className="modelLoading" slot="poster">
               <Sparkles size={22} />
-              3D загвар ачаалж байна
-            </div>
+              {t("3D загвар ачаалж байна")}</div>
             <button className="arViewButton" slot="ar-button">
-              AR-аар үзэх
-            </button>
+              {t("AR-аар үзэх")}</button>
           </model-viewer>
         ) : directVideo ? (
           <video
@@ -3479,21 +3443,21 @@ function ArVrCard({ item, index }) {
           />
         ) : youtube ? (
           <iframe
-            title={item.title}
+            title={tx(item, "title")}
             src={`${youtubeEmbed(mediaUrl)}?rel=0&playsinline=1`}
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; xr-spatial-tracking; fullscreen"
             allowFullScreen
           />
         ) : directImage ? (
-          <img className="panoramaImage" src={mediaUrl} alt={item.title} />
+          <img className="panoramaImage" src={cdnImage(mediaUrl, 4096)} alt={tx(item, "title")} />
         ) : (
-          <img src={item.thumbnail || museumImages.vr} alt={item.title} />
+          <img src={cdnImage(item.thumbnail || museumImages.vr, 480)} alt={tx(item, "title")} />
         )}
       </div>
       <div className="headsetContent">
         <span>{typeLabel}</span>
-        <h3>{item.title}</h3>
-        <p>{item.desc}</p>
+        <h3>{tx(item, "title")}</h3>
+        <p>{tx(item, "desc")}</p>
         <div className="vrActionRow">
           {model3d && (
             <button
@@ -3502,8 +3466,7 @@ function ArVrCard({ item, index }) {
               onClick={() => activateModelAr(mediaId)}
             >
               <Sparkles size={20} />
-              AR / 3D харах
-            </button>
+              {t("AR / 3D харах")}</button>
           )}
 
           {openUrl && (
@@ -3520,8 +3483,7 @@ function ArVrCard({ item, index }) {
               }}
             >
               <Globe2 size={20} />
-              VR төхөөрөмжөөр үзэх
-            </button>
+              {t("VR төхөөрөмжөөр үзэх")}</button>
           )}
 
           <button
@@ -3530,8 +3492,7 @@ function ArVrCard({ item, index }) {
             onClick={() => requestFullscreen(mediaId)}
           >
             <Maximize2 size={20} />
-            Бүтэн дэлгэц
-          </button>
+            {t("Бүтэн дэлгэц")}</button>
         </div>
       </div>
     </article>
@@ -3546,7 +3507,7 @@ function HallDetailPage({ detail, navigate }) {
   useEffect(() => setMainImage(initialImage), [initialImage]);
 
   if (!detail) {
-    return <NotFound navigate={navigate} title="Танхим олдсонгүй" />;
+    return <NotFound navigate={navigate} title={t("Танхим олдсонгүй")} />;
   }
 
   const { floor, hall, floorIndex, hallIndex } = detail;
@@ -3555,8 +3516,8 @@ function HallDetailPage({ detail, navigate }) {
   return (
     <main>
       <DetailHero
-        eyebrow={floor.name}
-        title={hall.title}
+        eyebrow={tx(floor, "name")}
+        title={tx(hall, "title")}
         text={hall.desc || hall.shortDesc}
         image={mainImage}
         navigate={navigate}
@@ -3566,22 +3527,22 @@ function HallDetailPage({ detail, navigate }) {
         <article className="detailMain">
           <Gallery
             images={hall.images}
-            title={hall.title}
+            title={tx(hall, "title")}
             mainImage={mainImage}
             setMainImage={setMainImage}
           />
           <div className="contentBlock">
-            <h2>Танхимын тухай</h2>
+            <h2>{t("Танхимын тухай")}</h2>
             <p>{hall.desc || hall.shortDesc}</p>
           </div>
           <AudioList items={hall.audios} />
-          <MediaSection videos={hall.videos} title="Танхимын видео" />
-          <DocumentLinks items={hall.documents} title="Танхимын материал" />
+          <MediaSection videos={hall.videos} title={t("Танхимын видео")} />
+          <DocumentLinks items={hall.documents} title={t("Танхимын материал")} />
 
           <div className="sectionHeader">
             <div>
-              <span className="sectionKicker">Үзмэрүүд</span>
-              <h2>Үзмэрүүд</h2>
+              <span className="sectionKicker">{t("Үзмэрүүд")}</span>
+              <h2>{t("Үзмэрүүд")}</h2>
             </div>
           </div>
 
@@ -3602,12 +3563,12 @@ function HallDetailPage({ detail, navigate }) {
                 }
               >
                 <img
-                  src={exhibit.images?.[0] || hall.images?.[0] || floor.image}
-                  alt={exhibit.title}
+                  src={cdnImage(exhibit.images?.[0] || hall.images?.[0] || floor.image, 1600)}
+                  alt={tx(exhibit, "title")}
                 />
-                <span>{exhibit.period || "Үзмэр"}</span>
-                <h3>{exhibit.title}</h3>
-                <p>{exhibit.shortDesc || exhibit.desc}</p>
+                <span>{exhibit.period || t("Үзмэр")}</span>
+                <h3>{tx(exhibit, "title")}</h3>
+                <p>{tx(exhibit, "shortDesc") || tx(exhibit, "desc")}</p>
               </button>
             ))}
           </div>
@@ -3620,8 +3581,7 @@ function HallDetailPage({ detail, navigate }) {
             onClick={() => navigate("/ticket")}
           >
             <Ticket size={18} />
-            Аялал захиалах
-          </button>
+            {t("Аялал захиалах")}</button>
         </aside>
       </section>
     </main>
@@ -3639,7 +3599,7 @@ function ExhibitDetailPage({ detail, navigate }) {
   useEffect(() => setMainImage(initialImage), [initialImage]);
 
   if (!detail) {
-    return <NotFound navigate={navigate} title="Үзмэр олдсонгүй" />;
+    return <NotFound navigate={navigate} title={t("Үзмэр олдсонгүй")} />;
   }
 
   const { floor, hall, exhibit, floorIndex, hallIndex, exhibitIndex } = detail;
@@ -3648,9 +3608,9 @@ function ExhibitDetailPage({ detail, navigate }) {
   return (
     <main>
       <DetailHero
-        eyebrow={`${floor.name} • ${hall.title}`}
-        title={exhibit.title}
-        text={exhibit.shortDesc || exhibit.desc}
+        eyebrow={`${tx(floor, "name")} • ${tx(hall, "title")}`}
+        title={tx(exhibit, "title")}
+        text={tx(exhibit, "shortDesc") || tx(exhibit, "desc")}
         image={mainImage}
         navigate={navigate}
       />
@@ -3659,30 +3619,30 @@ function ExhibitDetailPage({ detail, navigate }) {
         <article className="detailMain">
           <Gallery
             images={exhibit.images}
-            title={exhibit.title}
+            title={tx(exhibit, "title")}
             mainImage={mainImage}
             setMainImage={setMainImage}
           />
           <div className="contentBlock">
-            <h2>Үзмэрийн тайлбар</h2>
+            <h2>{t("Үзмэрийн тайлбар")}</h2>
             <p>{exhibit.desc || exhibit.shortDesc}</p>
           </div>
 
           <div className="metaGrid">
-            <Meta label="Ангилал" value={exhibit.category} />
-            <Meta label="Он цаг" value={exhibit.period} />
-            <Meta label="Материал" value={exhibit.material} />
-            <Meta label="Олдсон газар" value={exhibit.foundPlace} />
+            <Meta label={t("Ангилал")} value={tx(exhibit, "category")} />
+            <Meta label={t("Он цаг")} value={tx(exhibit, "period")} />
+            <Meta label={t("Материал")} value={tx(exhibit, "material")} />
+            <Meta label={t("Олдсон газар")} value={tx(exhibit, "foundPlace")} />
           </div>
 
           {safeArray(exhibit.sidePhotos).length > 0 && (
             <div className="contentBlock">
-              <h2>4 талын зураг</h2>
+              <h2>{t("4 талын зураг")}</h2>
               <div className="sidePhotoGrid">
                 {safeArray(exhibit.sidePhotos).map((image, index) => (
                   <img
-                    src={image}
-                    alt={`${exhibit.title} тал ${index + 1}`}
+                    src={cdnImage(image, 480)}
+                    alt={`${tx(exhibit, "title")} ${t("тал")} ${index + 1}`}
                     key={image + index}
                   />
                 ))}
@@ -3691,8 +3651,8 @@ function ExhibitDetailPage({ detail, navigate }) {
           )}
 
           <AudioList items={exhibit.audios} />
-          <MediaSection videos={exhibit.videos} title="Үзмэрийн видео" />
-          <DocumentLinks items={exhibit.documents} title="Үзмэрийн материал" />
+          <MediaSection videos={exhibit.videos} title={t("Үзмэрийн видео")} />
+          <DocumentLinks items={exhibit.documents} title={t("Үзмэрийн материал")} />
         </article>
 
         <aside className="detailAside">
@@ -3702,8 +3662,7 @@ function ExhibitDetailPage({ detail, navigate }) {
             onClick={() => navigate(`/hall/${floorIndex}/${hallIndex}`)}
           >
             <ArrowLeft size={18} />
-            Танхим руу буцах
-          </button>
+            {t("Танхим руу буцах")}</button>
         </aside>
       </section>
     </main>
@@ -3714,12 +3673,11 @@ function DetailHero({ eyebrow, title, text, image, navigate }) {
   return (
     <section
       className="detailHero"
-      style={{ backgroundImage: `url("${image || museumImages.halls}")` }}
+      style={{ backgroundImage: `url("${cdnImage(image || museumImages.halls, 1920)}")` }}
     >
       <button className="backButton" onClick={() => navigate("/halls")}>
         <ArrowLeft size={18} />
-        Танхимууд
-      </button>
+        {t("Танхимууд")}</button>
       <div>
         <span className="eyebrow">{eyebrow}</span>
         <h1>{title}</h1>
@@ -3735,7 +3693,7 @@ function Gallery({ images, title, mainImage, setMainImage }) {
 
   return (
     <div className="gallery">
-      <img className="galleryMain" src={current} alt={title} />
+      <img className="galleryMain" src={cdnImage(current, 1600)} alt={title} />
       {safeImages.length > 1 && (
         <div className="galleryThumbs">
           {safeImages.map((image, index) => (
@@ -3744,7 +3702,7 @@ function Gallery({ images, title, mainImage, setMainImage }) {
               className={image === current ? "active" : ""}
               onClick={() => setMainImage(image)}
             >
-              <img src={image} alt={`${title} ${index + 1}`} />
+              <img src={cdnImage(image, 480)} alt={`${title} ${index + 1}`} />
             </button>
           ))}
         </div>
@@ -3783,7 +3741,7 @@ function AudioList({ items }) {
     <div className="audioPanel stacked">
       <Headphones size={22} />
       <div>
-        <h3>Аудио тайлбар</h3>
+        <h3>{t("Аудио тайлбар")}</h3>
         {safeArray(items).map((item) => (
           <audio src={item} controls key={item} />
         ))}
@@ -3809,7 +3767,7 @@ function DocumentLinks({ items, title }) {
             key={item.url + index}
           >
             <FileText size={18} />
-            {item.title || `Материал ${index + 1}`}
+            {item.title || `${t("Материал")} ${index + 1}`}
             <ExternalLink size={15} />
           </a>
         ))}
@@ -3822,7 +3780,7 @@ function Meta({ label, value }) {
   return (
     <div className="metaItem">
       <span>{label}</span>
-      <strong>{value || "Тодорхойгүй"}</strong>
+      <strong>{value || t("Тодорхойгүй")}</strong>
     </div>
   );
 }
@@ -3867,7 +3825,7 @@ function TicketPage({
     event.preventDefault();
     if (!form.name.trim() || !form.phone.trim() || !form.date) {
       setMessageType("error");
-      setSent("Нэр, утас, үзэх өдрөө заавал бөглөнө үү.");
+      setSent(t("Нэр, утас, үзэх өдрөө заавал бөглөнө үү."));
       return;
     }
     setSubmitting(true);
@@ -3881,14 +3839,14 @@ function TicketPage({
         setMessageType("error");
         setSent(
           contactPhone
-            ? `Захиалга илгээж чадсангүй. Дахин оролдох эсвэл ${contactPhone} утсаар холбогдоно уу.`
-            : "Захиалга илгээж чадсангүй. Түр хүлээгээд дахин оролдоно уу."
+            ? `${t("Захиалга илгээж чадсангүй. Дахин оролдох эсвэл утсаар холбогдоно уу:")} ${contactPhone}`
+            : t("Захиалга илгээж чадсангүй. Түр хүлээгээд дахин оролдоно уу.")
         );
         return;
       }
       setCreatedOrder(result.order);
       setMessageType("success");
-      setSent("Захиалга амжилттай илгээгдлээ.");
+      setSent(t("Захиалга амжилттай илгээгдлээ."));
       setForm((current) => ({
         ...current,
         name: "",
@@ -3899,7 +3857,7 @@ function TicketPage({
     } catch (error) {
       console.error("Ticket order error:", error);
       setMessageType("error");
-      setSent("Захиалга илгээх явцад алдаа гарлаа. Дахин оролдоно уу.");
+      setSent(t("Захиалга илгээх явцад алдаа гарлаа. Дахин оролдоно уу."));
     } finally {
       setSubmitting(false);
     }
@@ -3909,13 +3867,13 @@ function TicketPage({
     return (
       <main className="notFound">
         <Loader2 size={28} />
-        <p>Захиалгыг ачаалж байна...</p>
+        <p>{t("Захиалгыг ачаалж байна...")}</p>
       </main>
     );
   }
 
   if (subPage && orderStatus === "missing") {
-    return <NotFound navigate={navigate} title="Захиалга олдсонгүй" />;
+    return <NotFound navigate={navigate} title={t("Захиалга олдсонгүй")} />;
   }
 
   const activeOrder = subPage ? order : createdOrder;
@@ -3923,10 +3881,10 @@ function TicketPage({
   return (
     <main>
       <PageHero
-        title="Цахим тасалбар"
-        text="Тасалбарын төрөл, тоо, үзэх өдрөө сонгоод захиалгаа илгээнэ үү. Музейн ажилтан захиалгыг баталгаажуулна."
+        title={t("Цахим тасалбар")}
+        text={t("Тасалбарын төрөл, тоо, үзэх өдрөө сонгоод захиалгаа илгээнэ үү. Музейн ажилтан захиалгыг баталгаажуулна.")}
         image={data.hallsHeroImage || museumImages.halls}
-        eyebrow="Тасалбар"
+        eyebrow={t("Тасалбар")}
       />
       <section className="ticketLayout checkoutLayout">
         {!subPage && (
@@ -3942,7 +3900,7 @@ function TicketPage({
               </div>
             )}
             <label className="field">
-              <span>Тасалбарын төрөл</span>
+              <span>{t("Тасалбарын төрөл")}</span>
               <select
                 value={form.ticketTypeId}
                 onChange={(event) =>
@@ -3951,13 +3909,13 @@ function TicketPage({
               >
                 {ticketTypes.map((item) => (
                   <option value={item.id} key={item.id}>
-                    {item.name} — {Number(item.price).toLocaleString()} ₮
+                    {tx(item, "name")} — {Number(item.price).toLocaleString()} ₮
                   </option>
                 ))}
               </select>
             </label>
             <TextField
-              label="Тоо ширхэг"
+              label={t("Тоо ширхэг")}
               type="number"
               min="1"
               max="50"
@@ -3966,7 +3924,7 @@ function TicketPage({
               required
             />
             <TextField
-              label="Үзэх өдөр"
+              label={t("Үзэх өдөр")}
               type="date"
               min={today}
               value={form.date}
@@ -3974,14 +3932,14 @@ function TicketPage({
               required
             />
             <TextField
-              label="Нэр"
+              label={t("Нэр")}
               value={form.name}
               onChange={(value) => setField("name", value)}
               autoComplete="name"
               required
             />
             <TextField
-              label="Утас"
+              label={t("Утас")}
               type="tel"
               value={form.phone}
               onChange={(value) => setField("phone", value)}
@@ -3989,19 +3947,19 @@ function TicketPage({
               required
             />
             <TextField
-              label="И-мэйл"
+              label={t("И-мэйл")}
               type="email"
               value={form.email}
               onChange={(value) => setField("email", value)}
               autoComplete="email"
             />
             <TextArea
-              label="Нэмэлт тэмдэглэл"
+              label={t("Нэмэлт тэмдэглэл")}
               value={form.note}
               onChange={(value) => setField("note", value)}
             />
             <div className="checkoutTotal">
-              <span>Нийт дүн</span>
+              <span>{t("Нийт дүн")}</span>
               <strong>{total.toLocaleString()} ₮</strong>
             </div>
             <button
@@ -4010,7 +3968,7 @@ function TicketPage({
               disabled={submitting}
             >
               <CalendarCheck size={18} />
-              {submitting ? "Илгээж байна..." : "Захиалга илгээх"}
+              {submitting ? t("Илгээж байна...") : t("Захиалга илгээх")}
             </button>
           </form>
         )}
@@ -4026,12 +3984,9 @@ function TicketPage({
             />
           ) : (
             <>
-              <h2>Захиалгын тухай</h2>
+              <h2>{t("Захиалгын тухай")}</h2>
               <p>
-                Захиалга илгээсний дараа музейн ажилтан баталгаажуулж, тантай
-                холбогдоно. Төлбөр баталгаажмагц захиалгын холбоосоор цахим
-                тасалбараа нээж, үүдэнд QR кодоо үзүүлнэ.
-              </p>
+                {t("Захиалга илгээсний дараа музейн ажилтан баталгаажуулж, тантай холбогдоно. Төлбөр баталгаажмагц захиалгын холбоосоор цахим тасалбараа нээж, үүдэнд QR кодоо үзүүлнэ.")}</p>
               {data.visit?.time && (
                 <InfoLine icon={Clock} text={data.visit.time} />
               )}
@@ -4041,8 +3996,7 @@ function TicketPage({
                 onClick={() => navigate("/education")}
               >
                 <GraduationCap size={18} />
-                Боловсролын хөтөлбөр
-              </button>
+                {t("Боловсролын хөтөлбөр")}</button>
             </>
           )}
         </aside>
@@ -4063,24 +4017,24 @@ function TicketPaymentPanel({ order, paymentMode, contactPhone }) {
     <>
       <h2>
         {paid
-          ? "Цахим тасалбар бэлэн"
+          ? t("Цахим тасалбар бэлэн")
           : cancelled
-          ? "Захиалга цуцлагдсан"
-          : "Захиалга хүлээн авлаа"}
+          ? t("Захиалга цуцлагдсан")
+          : t("Захиалга хүлээн авлаа")}
       </h2>
       <p>
-        Захиалгын дугаар: <strong>{orderNumber}</strong>
+        {t("Захиалгын дугаар:")}{" "}<strong>{orderNumber}</strong>
       </p>
       <p>
-        {order.ticketType} • {order.quantity} ширхэг •{" "}
+        {order.ticketType} • {order.quantity} {" "}{t("ширхэг •")}{" "}
         {Number(order.totalAmount).toLocaleString()} ₮
         {order.date ? ` • ${order.date}` : ""}
       </p>
       {paid && (
         <div className="qpayCard">
-          <span>Цахим тасалбар</span>
-          <img src={qrUrl(orderUrl)} alt="Цахим тасалбарын QR код" />
-          <strong>Төлбөр төлөгдсөн</strong>
+          <span>{t("Цахим тасалбар")}</span>
+          <img src={qrUrl(orderUrl)} alt={t("Цахим тасалбарын QR код")} />
+          <strong>{t("Төлбөр төлөгдсөн")}</strong>
         </div>
       )}
       {!paid && !cancelled && liveQr && (
@@ -4088,23 +4042,19 @@ function TicketPaymentPanel({ order, paymentMode, contactPhone }) {
           <span>QPay</span>
           <img
             src={qrUrl(order.qpayPayload || order.paymentUrl)}
-            alt="QPay төлбөрийн QR код"
+            alt={t("QPay төлбөрийн QR код")}
           />
-          <strong>Төлбөр хүлээгдэж байна</strong>
+          <strong>{t("Төлбөр хүлээгдэж байна")}</strong>
         </div>
       )}
       {!paid && !cancelled && !liveQr && (
         <div className="adminNotice">
-          Музейн ажилтан захиалгыг баталгаажуулж, тантай холбогдоно. Төлбөрийг
-          музейн касс дээр төлж болно. Төлбөр баталгаажсаны дараа энэ
-          холбоосоор цахим тасалбараа нээнэ.
-          {contactPhone ? ` Лавлах утас: ${contactPhone}.` : ""}
+          {t("Музейн ажилтан захиалгыг баталгаажуулж, тантай холбогдоно. Төлбөрийг музейн касс дээр төлж болно. Төлбөр баталгаажсаны дараа энэ холбоосоор цахим тасалбараа нээнэ.")}{contactPhone ? ` ${t("Лавлах утас:")} ${contactPhone}.` : ""}
         </div>
       )}
       <a className="ghostButton full" href={orderUrl}>
         <ExternalLink size={18} />
-        Захиалгын холбоос
-      </a>
+        {t("Захиалгын холбоос")}</a>
     </>
   );
 }
@@ -4113,15 +4063,15 @@ function VisitSection({ visit }) {
   return (
     <section className="visitSection" id="visit">
       <div className="visitInfo">
-        <span className="sectionKicker">Зочлох</span>
-        <h2>{visit.title}</h2>
-        <InfoLine icon={Clock} text={visit.time} />
-        <InfoLine icon={Ticket} text={visit.ticket} />
-        <InfoLine icon={MapPin} text={visit.address} />
+        <span className="sectionKicker">{t("Зочлох")}</span>
+        <h2>{t(tx(visit, "title"))}</h2>
+        <InfoLine icon={Clock} text={t(tx(visit, "time"))} />
+        <InfoLine icon={Ticket} text={t(tx(visit, "ticket"))} />
+        <InfoLine icon={MapPin} text={t(tx(visit, "address"))} />
       </div>
       {visit.mapEmbed && (
         <iframe
-          title={`${visit.address || "Музей"} — газрын зураг`}
+          title={`${visit.address || t("Музей")} — ${t("газрын зураг")}`}
           src={visit.mapEmbed}
           loading="lazy"
           referrerPolicy="no-referrer-when-downgrade"
@@ -4140,6 +4090,179 @@ function InfoLine({ icon: Icon, text }) {
   );
 }
 
+function todayIso() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+// Нүүр хуудасны дээд хэсгийн доорх ажлын цаг, холбоо барих, сошиал мөр.
+function InfoStrip({ data }) {
+  const visit = data.visit || {};
+  const contact = data.contact || {};
+  const phone = isPlaceholderPhone(contact.phone) ? "" : contact.phone;
+  const socials = [
+    ["Facebook", contact.facebook],
+    ["Instagram", contact.instagram],
+    ["YouTube", contact.youtube],
+  ]
+    .map(([label, url]) => [label, safeUrl(url)])
+    .filter(([, url]) => url);
+  const seasonal = visit.hoursSummer || visit.hoursWinter;
+
+  return (
+    <section className="infoStrip" aria-label={t("Ажлын цаг")}>
+      <div className="infoItem">
+        <Clock size={20} />
+        <div>
+          <span>{t("Ажлын цаг")}</span>
+          {seasonal ? (
+            <>
+              {visit.hoursSummer && (
+                <strong>
+                  {t("Зун")} {visit.hoursSummer}
+                </strong>
+              )}
+              {visit.hoursWinter && (
+                <strong>
+                  {t("Өвөл")} {visit.hoursWinter}
+                </strong>
+              )}
+            </>
+          ) : (
+            <strong>{t(tx(visit, "time"))}</strong>
+          )}
+        </div>
+      </div>
+      {(phone || contact.email) && (
+        <div className="infoItem">
+          <Phone size={20} />
+          <div>
+            <span>{t("Холбоо барих")}</span>
+            {phone && (
+              <a href={`tel:${phone.replace(/[^0-9+]/g, "")}`}>{phone}</a>
+            )}
+            {contact.email && (
+              <a href={`mailto:${contact.email}`}>{contact.email}</a>
+            )}
+          </div>
+        </div>
+      )}
+      {socials.length > 0 && (
+        <div className="infoItem">
+          <Globe2 size={20} />
+          <div>
+            <span>{t("Биднийг дагаарай")}</span>
+            <div className="socialLinks">
+              {socials.map(([label, url]) => (
+                <a key={label} href={url} target="_blank" rel="noreferrer">
+                  {label}
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ExhibitionsSection({ exhibitions }) {
+  const today = todayIso();
+  const items = safeArray(exhibitions)
+    .filter((item) => !item.endDate || item.endDate >= today)
+    .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+  if (!items.length) return null;
+
+  return (
+    <section className="sectionWrap" id="exhibitions">
+      <div className="sectionHeader">
+        <div>
+          <span className="sectionKicker">{t("Үзэсгэлэн")}</span>
+          <h2>{t("Одоо үзүүлж буй үзэсгэлэн")}</h2>
+        </div>
+      </div>
+      <div className="exhibitionGrid">
+        {items.map((item) => {
+          const upcoming = item.startDate && item.startDate > today;
+          return (
+            <article className="exhibitionCard" key={item.id}>
+              {item.image && (
+                <img src={cdnImage(item.image, 1200)} alt={tx(item, "title")} />
+              )}
+              <div>
+                <span className={upcoming ? "statusChip upcoming" : "statusChip"}>
+                  {item.startDate || item.endDate
+                    ? upcoming
+                      ? t("Удахгүй")
+                      : t("Үргэлжилж байна")
+                    : t("Байнгын")}
+                </span>
+                <h3>{tx(item, "title")}</h3>
+                {(item.startDate || item.endDate) && (
+                  <time>
+                    {item.startDate} — {item.endDate}
+                  </time>
+                )}
+                {tx(item, "desc") && <p>{tx(item, "desc")}</p>}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function MuseumIntroSection({ video, guides }) {
+  const embed = video?.url ? youtubeEmbed(video.url) : "";
+  const videoReady = embed.includes("youtube.com/embed/");
+  const guideList = safeArray(guides);
+  if (!videoReady && !guideList.length) return null;
+
+  return (
+    <section className="sectionWrap" id="intro">
+      <div className="sectionHeader">
+        <div>
+          <span className="sectionKicker">{t("Музейтэй танилцах")}</span>
+          <h2>{tx(video, "title") || t("Танилцуулга видео")}</h2>
+        </div>
+      </div>
+      <div className={videoReady && guideList.length ? "introGrid" : "introGrid single"}>
+        {videoReady && (
+          <div className="introVideo">
+            <iframe
+              src={`${embed.replace("www.youtube.com", "www.youtube-nocookie.com")}?rel=0`}
+              title={tx(video, "title") || t("Танилцуулга видео")}
+              loading="lazy"
+              allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+              allowFullScreen
+            />
+          </div>
+        )}
+        {guideList.length > 0 && (
+          <div className="guideBox">
+            <h3>{t("Музейн хөтөч")}</h3>
+            {guideList.map((guide) => (
+              <a
+                key={guide.id}
+                className="ghostButton full"
+                href={guide.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Download size={18} />
+                {t("Хөтөч татах")} — {guide.language}
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function NewsSection({ news }) {
   const items = safeArray(news).filter((item) => textValue(item?.title));
   if (!items.length) return null;
@@ -4147,8 +4270,8 @@ function NewsSection({ news }) {
     <section className="sectionWrap" id="news">
       <div className="sectionHeader">
         <div>
-          <span className="sectionKicker">Мэдээ</span>
-          <h2>Мэдээ, зарлал</h2>
+          <span className="sectionKicker">{t("Мэдээ")}</span>
+          <h2>{t("Мэдээ, зарлал")}</h2>
         </div>
       </div>
       <div className="newsGrid">
@@ -4159,8 +4282,8 @@ function NewsSection({ news }) {
             key={item.title + index}
           >
             <time>{item.date}</time>
-            <h3>{item.title}</h3>
-            <p>{item.desc}</p>
+            <h3>{tx(item, "title")}</h3>
+            <p>{tx(item, "desc")}</p>
           </article>
         ))}
       </div>
@@ -4172,58 +4295,10 @@ function QrBox({ url }) {
   return (
     <div className="qrBox">
       <QrCode size={24} />
-      <h3>QR тайлбар</h3>
-      <img src={qrUrl(url)} alt="QR код" />
-      <p>Энэ хуудсыг зочин утсаараа нээж тайлбартай танилцана.</p>
+      <h3>{t("QR тайлбар")}</h3>
+      <img src={qrUrl(url)} alt={t("QR код")} />
+      <p>{t("Энэ хуудсыг зочин утсаараа нээж тайлбартай танилцана.")}</p>
     </div>
-  );
-}
-
-function AdminQrSection({ title, exhibitId, url }) {
-  return (
-    <section className="adminQrPanel">
-      <div>
-        <span className="sectionKicker">Байнгын QR</span>
-        <h3>Үзмэрийн QR код</h3>
-        <p>
-          QR нь одоогийн домэйнээс автоматаар үүсэж, үзмэрийн public detail
-          хуудас руу заана. Үзмэр устгагдаагүй, домэйн идэвхтэй байгаа үед QR
-          ажиллана.
-        </p>
-        <div className="qrMeta">
-          <span>ID: {exhibitId || "Автоматаар үүснэ"}</span>
-          <a href={url} target="_blank" rel="noreferrer">
-            {url}
-          </a>
-        </div>
-        <div className="qrActions">
-          <a
-            className="ghostButton"
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink size={17} />
-            Preview
-          </a>
-          <button
-            className="ghostButton"
-            onClick={() => downloadQrCode(url, title)}
-          >
-            <Download size={17} />
-            Татах
-          </button>
-          <button
-            className="primaryButton"
-            onClick={() => printQrCode(url, title)}
-          >
-            <QrCode size={17} />
-            Хэвлэх
-          </button>
-        </div>
-      </div>
-      <img src={qrUrl(url)} alt={`${title} QR код`} />
-    </section>
   );
 }
 
@@ -4231,28 +4306,24 @@ function Footer({ data, navigate }) {
   return (
     <footer className="footer" id="contact">
       <div>
-        <strong>{data.museumName}</strong>
-        <p>{data.slogan}</p>
+        <strong>{tx(data, "museumName")}</strong>
+        <p>{t(tx(data, "slogan"))}</p>
       </div>
       <div>
         <NavLink to="/halls" navigate={navigate}>
-          Танхим
-        </NavLink>
+          {t("Танхим")}</NavLink>
         <NavLink to="/education" navigate={navigate}>
-          Боловсролын хөтөлбөр
-        </NavLink>
+          {t("Боловсролын хөтөлбөр")}</NavLink>
         <NavLink to="/vr-ar" navigate={navigate}>
-          VR/AR үзмэр
-        </NavLink>
+          {t("VR/AR үзмэр")}</NavLink>
         <NavLink to="/ticket" navigate={navigate}>
-          Цахим тасалбар
-        </NavLink>
+          {t("Цахим тасалбар")}</NavLink>
       </div>
       <address>
         {data.contact.address && (
           <span>
             <MapPin size={16} />
-            {data.contact.address}
+            {tx(data.contact, "address")}
           </span>
         )}
         {data.contact.email && (
@@ -4268,7 +4339,7 @@ function Footer({ data, navigate }) {
           </a>
         )}
         <small>
-          © {new Date().getFullYear()} {data.museumName}
+          © {new Date().getFullYear()} {tx(data, "museumName")}
         </small>
       </address>
     </footer>
@@ -4306,11 +4377,10 @@ function NotFound({ navigate, title }) {
   return (
     <main className="notFound">
       <h1>{title}</h1>
-      <p>Хуудас устсан эсвэл холбоос өөрчлөгдсөн байж болно.</p>
+      <p>{t("Хуудас устсан эсвэл холбоос өөрчлөгдсөн байж болно.")}</p>
       <button className="primaryButton" onClick={() => navigate("/halls")}>
         <Layers3 size={18} />
-        Танхим руу очих
-      </button>
+        {t("Танхим руу очих")}</button>
     </main>
   );
 }
@@ -4320,2234 +4390,6 @@ function EmptyState({ title }) {
     <div className="emptyState">
       <Database size={26} />
       <p>{title}</p>
-    </div>
-  );
-}
-
-function AdminPage(props) {
-  const {
-    data,
-    adminLoggedIn,
-    adminCheck,
-    unreadNotifications,
-    authUser,
-    email,
-    password,
-    setEmail,
-    setPassword,
-    loginWithRole,
-    logout,
-    saveData,
-    saving,
-    uploading,
-    dbStatus,
-    dbError,
-    navigate,
-    totalHalls,
-    totalExhibits,
-    updateField,
-    updateNested,
-    uploadLogo,
-    uploadHero,
-    uploadLoaderMedia,
-    addFloor,
-    updateFloor,
-    deleteFloor,
-    addHall,
-    updateHall,
-    deleteHall,
-    addExhibit,
-    updateExhibit,
-    deleteExhibit,
-    uploadFloorImage,
-    uploadFloorVideos,
-    uploadHallMedia,
-    uploadExhibitMedia,
-    deleteMedia,
-    addUrlMedia,
-    addItem,
-    updateItem,
-    deleteItem,
-    markTicketPaid,
-    cancelTicketOrder,
-    markNotificationRead,
-    uploadEducationMedia,
-    uploadArVrMedia,
-    uploadSeoImage,
-    uploadTimelineImage,
-    updateAboutPage,
-    uploadAboutImages,
-    uploadAboutVideo,
-    uploadAboutDirectorImage,
-    deleteAboutImage,
-    uploadPublicationCover,
-    uploadPublicationFiles,
-    uploadTransparencyFiles,
-    createBackup,
-    restoreBackup,
-    downloadBackup,
-  } = props;
-
-  const [tab, setTab] = useState("dashboard");
-  const [openHall, setOpenHall] = useState("0-0");
-  const [ticketFilter, setTicketFilter] = useState("all");
-  const [browserNotifyEnabled, setBrowserNotifyEnabled] = useState(false);
-
-  useEffect(() => {
-    if (!adminLoggedIn || typeof Notification === "undefined") return;
-    setBrowserNotifyEnabled(Notification.permission === "granted");
-  }, [adminLoggedIn]);
-
-  useEffect(() => {
-    if (
-      !adminLoggedIn ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    ) {
-      return;
-    }
-    const latest = safeArray(data.notifications).find((item) => !item.read);
-    if (!latest) return;
-    const key = `notified-${latest.id}`;
-    if (window.sessionStorage.getItem(key)) return;
-    window.sessionStorage.setItem(key, "1");
-    new Notification("Шинэ тасалбарын захиалга", {
-      body: `${latest.customerName} • ${
-        latest.ticketType
-      } • ${latest.totalAmount.toLocaleString()} MNT`,
-    });
-  }, [adminLoggedIn, data.notifications]);
-
-  const requestBrowserNotifications = async () => {
-    if (typeof Notification === "undefined") return;
-    const permission = await Notification.requestPermission();
-    setBrowserNotifyEnabled(permission === "granted");
-  };
-
-  const ticketTypes = safeArray(data.paymentSettings?.ticketTypes);
-  const ticketOrders = safeArray(data.ticketRequests);
-  const filteredTicketOrders =
-    ticketFilter === "all"
-      ? ticketOrders
-      : ticketOrders.filter(
-          (order) =>
-            paymentStatusKey(order.paymentStatus || order.status) ===
-            ticketFilter
-        );
-  const ticketNotifications = safeArray(data.notifications);
-
-  const updatePaymentMode = (mode) =>
-    updateNested("paymentSettings", "mode", mode === "live" ? "live" : "demo");
-
-  const updateTicketTypeSetting = (index, field, value) => {
-    updateNested(
-      "paymentSettings",
-      "ticketTypes",
-      ticketTypes.map((item, itemIndex) =>
-        itemIndex === index
-          ? normalizeTicketType({
-              ...item,
-              [field]: field === "price" ? Number(value || 0) : value,
-            })
-          : item
-      )
-    );
-  };
-
-  const addTicketTypeSetting = () =>
-    updateNested("paymentSettings", "ticketTypes", [
-      ...ticketTypes,
-      normalizeTicketType({
-        id: createId(),
-        name: "Шинэ тасалбар",
-        price: 0,
-        description: "",
-      }),
-    ]);
-
-  const deleteTicketTypeSetting = (index) =>
-    updateNested(
-      "paymentSettings",
-      "ticketTypes",
-      ticketTypes.filter((_, itemIndex) => itemIndex !== index)
-    );
-
-  if (!adminLoggedIn) {
-    return (
-      <main className="adminLoginPage">
-        <form
-          className="adminLogin"
-          onSubmit={(event) => {
-            event.preventDefault();
-            loginWithRole("admin");
-          }}
-        >
-          <span className="adminBadge">
-            <Lock size={18} />
-            Админ
-          </span>
-          <h1>Админ нэвтрэх</h1>
-          <p>
-            Удирдлагын самбар зөвхөн баталгаажсан админ хэрэглэгч нэвтэрсний
-            дараа нээгдэнэ.
-          </p>
-          {authUser && adminCheck === "checking" && (
-            <div className="adminNotice">Админ эрхийг шалгаж байна...</div>
-          )}
-          {authUser && adminCheck === "denied" && (
-            <div className="adminNotice error">
-              {authUser.email} хэрэглэгч админ эрхгүй байна. Firebase Realtime
-              Database-д <code>admins/{authUser.uid}</code> = <code>true</code>{" "}
-              гэж нэмсний дараа дахин нэвтэрнэ үү.
-              <button
-                className="ghostButton full"
-                type="button"
-                onClick={logout}
-              >
-                <LogOut size={18} />
-                Гарах
-              </button>
-            </div>
-          )}
-          {dbError && <div className="adminNotice error">{dbError}</div>}
-          <TextField
-            label="Email"
-            value={email}
-            onChange={setEmail}
-            autoComplete="username"
-          />
-          <TextField
-            label="Нууц үг"
-            value={password}
-            onChange={setPassword}
-            type="password"
-            autoComplete="current-password"
-          />
-          <button className="primaryButton full" type="submit">
-            <ShieldCheck size={18} />
-            Админ нэвтрэх
-          </button>
-          <button
-            className="ghostButton full"
-            type="button"
-            onClick={() => navigate("/")}
-          >
-            <Home size={18} />
-            Нүүр рүү буцах
-          </button>
-        </form>
-      </main>
-    );
-  }
-
-  const tabs = [
-    { key: "dashboard", label: "Хянах самбар", icon: LayoutDashboard },
-    { key: "halls", label: "Танхим", icon: Layers3 },
-    { key: "exhibits", label: "Үзмэр", icon: Sparkles },
-    { key: "about", label: "Бидний тухай", icon: Building2 },
-    { key: "education", label: "Боловсрол", icon: GraduationCap },
-    { key: "publications", label: "Ном хэвлэл", icon: BookOpen },
-    { key: "transparency", label: "Ил тод байдал", icon: FileText },
-    { key: "tickets", label: "Тасалбар", icon: Ticket },
-    { key: "arvr", label: "VR/AR", icon: Globe2 },
-    { key: "seo", label: "SEO", icon: Globe2 },
-    { key: "media", label: "Медиа сан", icon: ImageIcon },
-    { key: "site", label: "Ерөнхий тохиргоо", icon: Settings },
-    { key: "loading", label: "Ачаалах дэлгэц", icon: Loader2 },
-    { key: "news", label: "Мэдээ", icon: Newspaper },
-    { key: "backup", label: "Нөөцлөлт", icon: Database },
-  ];
-
-  return (
-    <main className="adminPage">
-      <aside className="adminSidebar">
-        <button className="brand adminBrand" onClick={() => navigate("/")}>
-          <span className="brandMark" style={{ background: data.logoBg }}>
-            {data.logo ? <img src={data.logo} alt={data.museumName} /> : "ХМ"}
-          </span>
-          <span>
-            <strong>Admin</strong>
-            <small>{data.museumName}</small>
-          </span>
-        </button>
-
-        <nav>
-          {tabs.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                className={tab === item.key ? "active" : ""}
-                onClick={() => setTab(item.key)}
-              >
-                <Icon size={18} />
-                {item.label}
-                {item.key === "tickets" && unreadNotifications > 0 && (
-                  <span className="navBadge">{unreadNotifications}</span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="adminSidebarActions">
-          <button onClick={() => navigate("/")}>
-            <Eye size={18} />
-            Сайт харах
-          </button>
-          <button onClick={logout}>
-            <LogOut size={18} />
-            Гарах
-          </button>
-        </div>
-      </aside>
-
-      <section className="adminContent">
-        <div className="adminTop">
-          <div>
-            <span className="sectionKicker">Удирдлагын төв</span>
-            <h1>{data.museumName}</h1>
-            <p>
-              {uploading
-                ? `${uploading} байршуулж байна...`
-                : saving
-                ? "Өөрчлөлт хадгалж байна..."
-                : dbStatus || "Өөрчлөлт Firebase database руу хадгалагдана."}
-            </p>
-          </div>
-
-          <div className="adminTopActions">
-            <span
-              className={saving || uploading ? "savePill busy" : "savePill"}
-            >
-              <Save size={16} />
-              {saving || uploading ? "Хадгалж байна" : "Бэлэн"}
-            </span>
-
-            <button
-              className="primaryButton"
-              type="button"
-              onClick={() => saveData(data)}
-            >
-              <Save size={16} />
-              Хадгалах
-            </button>
-          </div>
-        </div>
-        <button
-          className="primaryButton"
-          type="button"
-          onClick={() => saveData(data)}
-        >
-          <Save size={16} />
-          Хадгалах
-        </button>
-        {dbError && <div className="adminNotice error">{dbError}</div>}
-
-        {tab === "dashboard" && (
-          <div className="adminStack">
-            <div className="adminStats">
-              <AdminMetric
-                label="Давхар"
-                value={data.floors.length}
-                icon={Building2}
-              />
-              <AdminMetric label="Танхим" value={totalHalls} icon={Layers3} />
-              <AdminMetric
-                label="Үзмэр"
-                value={totalExhibits}
-                icon={Sparkles}
-              />
-              <AdminMetric
-                label="Хүсэлт"
-                value={safeArray(data.ticketRequests).length}
-                icon={Ticket}
-              />
-              <AdminMetric
-                label="Шинэ мэдэгдэл"
-                value={unreadNotifications}
-                icon={Bell}
-              />
-            </div>
-            <div className="adminBlock">
-              <h2>Firebase тохиргооны зөвлөмж</h2>
-              <div className="statusGrid">
-                <Status label="Auth" value="Admin login шаардлагатай" />
-                <Status
-                  label="Database rules"
-                  value="Read public, write admin байх хэрэгтэй"
-                />
-                <Status label="Захиалгын хадгалалт" value="ticketOrders (хаалттай)" />
-                <Status
-                  label="Media upload"
-                  value="Cloudinary preset ашиглана"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === "site" && (
-          <div className="adminGrid">
-            <div className="adminBlock">
-              <h2>Ерөнхий мэдээлэл</h2>
-              <TextField
-                label="Музейн нэр"
-                value={data.museumName}
-                onChange={(value) => updateField("museumName", value)}
-              />
-              <TextField
-                label="Slogan"
-                value={data.slogan}
-                onChange={(value) => updateField("slogan", value)}
-              />
-              <TextField
-                label="Logo background color"
-                value={data.logoBg}
-                onChange={(value) => updateField("logoBg", value)}
-              />
-              <UploadBox
-                title="Logo upload"
-                accept="image/*"
-                onUpload={uploadLogo}
-                preview={data.logo}
-              />
-            </div>
-            <div className="adminBlock">
-              <h2>Hero ба танилцуулга</h2>
-              <TextField
-                label="Hero гарчиг"
-                value={data.heroTitle}
-                onChange={(value) => updateField("heroTitle", value)}
-              />
-              <TextArea
-                label="Hero тайлбар"
-                value={data.heroText}
-                onChange={(value) => updateField("heroText", value)}
-              />
-              <UploadBox
-                title="Home hero зураг"
-                accept="image/*"
-                onUpload={(file) => uploadHero("heroImage", file)}
-                preview={data.heroImage}
-              />
-              <UploadBox
-                title="Halls hero зураг"
-                accept="image/*"
-                onUpload={(file) => uploadHero("hallsHeroImage", file)}
-                preview={data.hallsHeroImage}
-              />
-              <UploadBox
-                title="Education hero зураг"
-                accept="image/*"
-                onUpload={(file) => uploadHero("educationHeroImage", file)}
-                preview={data.educationHeroImage}
-              />
-              <UploadBox
-                title="VR/AR үзмэр hero зураг"
-                accept="image/*"
-                onUpload={(file) => uploadHero("arVrHeroImage", file)}
-                preview={data.arVrHeroImage}
-              />
-              <TextArea
-                label="Музейн тухай"
-                value={data.about}
-                onChange={(value) => updateField("about", value)}
-              />
-            </div>
-            <div className="adminBlock">
-              <h2>Зочлох мэдээлэл</h2>
-              <TextField
-                label="Цагийн хуваарь"
-                value={data.visit.time}
-                onChange={(value) => updateNested("visit", "time", value)}
-              />
-              <TextArea
-                label="Тасалбарын мэдээлэл"
-                value={data.visit.ticket}
-                onChange={(value) => updateNested("visit", "ticket", value)}
-              />
-              <TextField
-                label="Байршил"
-                value={data.visit.address}
-                onChange={(value) => updateNested("visit", "address", value)}
-              />
-              <TextField
-                label="Google map embed URL"
-                value={data.visit.mapEmbed}
-                onChange={(value) => updateNested("visit", "mapEmbed", value)}
-              />
-              <TextField
-                label="Email"
-                value={data.contact.email}
-                onChange={(value) => updateNested("contact", "email", value)}
-              />
-              <TextField
-                label="Утас"
-                value={data.contact.phone}
-                onChange={(value) => updateNested("contact", "phone", value)}
-              />
-            </div>
-          </div>
-        )}
-
-        {tab === "loading" && (
-          <div className="adminBlock">
-            <h2>Loading дэлгэц</h2>
-            <label className="checkRow">
-              <input
-                type="checkbox"
-                checked={data.loader.enabled}
-                onChange={(event) =>
-                  updateNested("loader", "enabled", event.target.checked)
-                }
-              />
-              Loading дэлгэц асаах
-            </label>
-            <TextField
-              label="Loading гарчиг"
-              value={data.loader.text}
-              onChange={(value) => updateNested("loader", "text", value)}
-            />
-            <TextField
-              label="Loading дэд бичвэр"
-              value={data.loader.subText}
-              onChange={(value) => updateNested("loader", "subText", value)}
-            />
-            <UploadBox
-              title="Loading зураг"
-              accept="image/*"
-              onUpload={(file) => uploadLoaderMedia("image", file, "image")}
-              preview={data.loader.image}
-            />
-            <UploadBox
-              title="Loading видео"
-              accept="video/*"
-              onUpload={(file) => uploadLoaderMedia("video", file, "video")}
-              preview={data.loader.video}
-              video
-            />
-          </div>
-        )}
-
-        {(tab === "halls" || tab === "exhibits") && (
-          <div className="adminStack">
-            <div className="adminActionBar">
-              <h2>
-                {tab === "exhibits"
-                  ? "Үзмэрийн удирдлага"
-                  : "Танхимын удирдлага"}
-              </h2>
-              <button className="primaryButton" onClick={addFloor}>
-                <Plus size={18} />
-                Давхар нэмэх
-              </button>
-            </div>
-
-            {data.floors.map((floor, floorIndex) => (
-              <div
-                className="adminBlock floorEditor"
-                key={`floor-${floorIndex}`}
-              >
-                <div className="adminBlockHead">
-                  <div>
-                    <span className="sectionKicker">{floor.name}</span>
-                    <h2>{floor.title}</h2>
-                  </div>
-                  <button
-                    className="dangerButton"
-                    onClick={() => deleteFloor(floorIndex)}
-                  >
-                    <Trash2 size={17} />
-                    Давхар устгах
-                  </button>
-                </div>
-                <div className="formGrid">
-                  <TextField
-                    label="Давхар нэр"
-                    value={floor.name}
-                    onChange={(value) => updateFloor(floorIndex, "name", value)}
-                  />
-                  <TextField
-                    label="Давхар гарчиг"
-                    value={floor.title}
-                    onChange={(value) =>
-                      updateFloor(floorIndex, "title", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Давхар тайлбар"
-                  value={floor.desc}
-                  onChange={(value) => updateFloor(floorIndex, "desc", value)}
-                />
-                <div className="mediaAdminGrid">
-                  <UploadBox
-                    title="Давхрын зураг"
-                    accept="image/*"
-                    onUpload={(file) => uploadFloorImage(floorIndex, file)}
-                    preview={floor.image}
-                  />
-                  <UploadBox
-                    title="Давхрын видео"
-                    accept="video/*"
-                    onUpload={(files) => uploadFloorVideos(floorIndex, files)}
-                    multiple
-                    video
-                  />
-                </div>
-                <MediaList
-                  items={floor.videos}
-                  video
-                  onDelete={(index) =>
-                    deleteMedia("floor", [floorIndex], "videos", index)
-                  }
-                />
-                <UrlAdd
-                  label="Давхрын видео URL"
-                  onAdd={(url) =>
-                    addUrlMedia("floor", [floorIndex], "videos", url)
-                  }
-                />
-
-                <div className="nestedAction">
-                  <button onClick={() => addHall(floorIndex)}>
-                    <Plus size={17} />
-                    Танхим нэмэх
-                  </button>
-                </div>
-
-                {safeArray(floor.halls).map((hall, hallIndex) => {
-                  const key = `${floorIndex}-${hallIndex}`;
-                  const isOpen = openHall === key;
-                  return (
-                    <div className="hallEditor" key={key}>
-                      <div className="hallEditorHead">
-                        <button onClick={() => setOpenHall(isOpen ? "" : key)}>
-                          <ChevronRight
-                            size={18}
-                            className={isOpen ? "rotated" : ""}
-                          />
-                          <span>
-                            <strong>{hall.title}</strong>
-                            <small>
-                              {safeArray(hall.exhibits).length} үзмэр
-                            </small>
-                          </span>
-                        </button>
-                        <button
-                          className="dangerMini"
-                          onClick={() => deleteHall(floorIndex, hallIndex)}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-
-                      {isOpen && (
-                        <div className="adminEditor">
-                          <TextField
-                            label="Танхим нэр"
-                            value={hall.title}
-                            onChange={(value) =>
-                              updateHall(floorIndex, hallIndex, "title", value)
-                            }
-                          />
-                          <TextField
-                            label="Ангилал"
-                            value={hall.category}
-                            onChange={(value) =>
-                              updateHall(
-                                floorIndex,
-                                hallIndex,
-                                "category",
-                                value
-                              )
-                            }
-                          />
-                          <TextArea
-                            label="Товч тайлбар"
-                            value={hall.shortDesc}
-                            onChange={(value) =>
-                              updateHall(
-                                floorIndex,
-                                hallIndex,
-                                "shortDesc",
-                                value
-                              )
-                            }
-                          />
-                          <TextArea
-                            label="Дэлгэрэнгүй тайлбар"
-                            value={hall.desc}
-                            onChange={(value) =>
-                              updateHall(floorIndex, hallIndex, "desc", value)
-                            }
-                          />
-                          <MediaEditor
-                            title="Танхимын медиа"
-                            scope="hall"
-                            indexes={[floorIndex, hallIndex]}
-                            item={hall}
-                            uploadMedia={uploadHallMedia}
-                            deleteMedia={deleteMedia}
-                            addUrlMedia={addUrlMedia}
-                          />
-                          <div className="nestedAction">
-                            <button
-                              onClick={() => addExhibit(floorIndex, hallIndex)}
-                            >
-                              <Plus size={17} />
-                              Үзмэр нэмэх
-                            </button>
-                          </div>
-                          {safeArray(hall.exhibits).map(
-                            (exhibit, exhibitIndex) => (
-                              <div
-                                className="exhibitEditor"
-                                key={`${key}-${exhibitIndex}`}
-                              >
-                                <div className="adminBlockHead">
-                                  <h3>{exhibit.title}</h3>
-                                  <button
-                                    className="dangerMini"
-                                    onClick={() =>
-                                      deleteExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex
-                                      )
-                                    }
-                                  >
-                                    <Trash2 size={16} />
-                                  </button>
-                                </div>
-                                <div className="formGrid">
-                                  <TextField
-                                    label="Үзмэр нэр"
-                                    value={exhibit.title}
-                                    onChange={(value) =>
-                                      updateExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex,
-                                        "title",
-                                        value
-                                      )
-                                    }
-                                  />
-                                  <TextField
-                                    label="Ангилал"
-                                    value={exhibit.category}
-                                    onChange={(value) =>
-                                      updateExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex,
-                                        "category",
-                                        value
-                                      )
-                                    }
-                                  />
-                                  <TextField
-                                    label="Он цаг"
-                                    value={exhibit.period}
-                                    onChange={(value) =>
-                                      updateExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex,
-                                        "period",
-                                        value
-                                      )
-                                    }
-                                  />
-                                  <TextField
-                                    label="Материал"
-                                    value={exhibit.material}
-                                    onChange={(value) =>
-                                      updateExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex,
-                                        "material",
-                                        value
-                                      )
-                                    }
-                                  />
-                                  <TextField
-                                    label="Олдсон газар"
-                                    value={exhibit.foundPlace}
-                                    onChange={(value) =>
-                                      updateExhibit(
-                                        floorIndex,
-                                        hallIndex,
-                                        exhibitIndex,
-                                        "foundPlace",
-                                        value
-                                      )
-                                    }
-                                  />
-                                </div>
-                                <TextArea
-                                  label="Товч тайлбар"
-                                  value={exhibit.shortDesc}
-                                  onChange={(value) =>
-                                    updateExhibit(
-                                      floorIndex,
-                                      hallIndex,
-                                      exhibitIndex,
-                                      "shortDesc",
-                                      value
-                                    )
-                                  }
-                                />
-                                <TextArea
-                                  label="Дэлгэрэнгүй тайлбар"
-                                  value={exhibit.desc}
-                                  onChange={(value) =>
-                                    updateExhibit(
-                                      floorIndex,
-                                      hallIndex,
-                                      exhibitIndex,
-                                      "desc",
-                                      value
-                                    )
-                                  }
-                                />
-                                <AdminQrSection
-                                  title={exhibit.title}
-                                  exhibitId={exhibit.id}
-                                  url={exhibitPublicUrl(
-                                    exhibit,
-                                    floorIndex,
-                                    hallIndex,
-                                    exhibitIndex
-                                  )}
-                                />
-                                <MediaEditor
-                                  title="Үзмэрийн медиа"
-                                  scope="exhibit"
-                                  indexes={[
-                                    floorIndex,
-                                    hallIndex,
-                                    exhibitIndex,
-                                  ]}
-                                  item={exhibit}
-                                  uploadMedia={uploadExhibitMedia}
-                                  deleteMedia={deleteMedia}
-                                  addUrlMedia={addUrlMedia}
-                                  sidePhotos
-                                />
-                              </div>
-                            )
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "about" && (
-          <div className="adminStack">
-            <div className="adminActionBar">
-              <h2>Бидний тухай хуудас</h2>
-            </div>
-            {[
-              ["greeting", "Мэндчилгээ"],
-              ["structure", "Музейн бүтэц"],
-              ["organization", "Зохион байгуулалт"],
-              ["intro", "Товч танилцуулга"],
-            ].map(([sectionKey, label]) => {
-              const pageData = data.aboutPages[sectionKey] || {};
-              return (
-                <div className="adminBlock" key={sectionKey}>
-                  <div className="adminBlockHead">
-                    <div>
-                      <span className="sectionKicker">{label}</span>
-                      <h2>{pageData.title}</h2>
-                    </div>
-                    <label className="checkRow compact">
-                      <input
-                        type="checkbox"
-                        checked={pageData.published !== false}
-                        onChange={(event) =>
-                          updateAboutPage(
-                            sectionKey,
-                            "published",
-                            event.target.checked
-                          )
-                        }
-                      />
-                      Нийтлэх
-                    </label>
-                  </div>
-                  <div className="formGrid">
-                    <TextField
-                      label="Гарчиг"
-                      value={pageData.title}
-                      onChange={(value) =>
-                        updateAboutPage(sectionKey, "title", value)
-                      }
-                    />
-                    <TextField
-                      label="Дэд гарчиг"
-                      value={pageData.subtitle}
-                      onChange={(value) =>
-                        updateAboutPage(sectionKey, "subtitle", value)
-                      }
-                    />
-                    <TextField
-                      label="Sort order"
-                      type="number"
-                      value={pageData.sortOrder}
-                      onChange={(value) =>
-                        updateAboutPage(sectionKey, "sortOrder", value)
-                      }
-                    />
-                    <TextField
-                      label="Видео URL"
-                      value={pageData.video}
-                      onChange={(value) =>
-                        updateAboutPage(sectionKey, "video", value)
-                      }
-                    />
-                  </div>
-                  {sectionKey === "greeting" && (
-                    <>
-                      <div className="formGrid">
-                        <TextField
-                          label="Захирлын нэр"
-                          value={pageData.directorName}
-                          onChange={(value) =>
-                            updateAboutPage(sectionKey, "directorName", value)
-                          }
-                        />
-                        <TextField
-                          label="Албан тушаал"
-                          value={pageData.role}
-                          onChange={(value) =>
-                            updateAboutPage(sectionKey, "role", value)
-                          }
-                        />
-                      </div>
-                      <UploadBox
-                        title="Захирлын зураг"
-                        accept="image/*"
-                        onUpload={(file) =>
-                          uploadAboutDirectorImage(sectionKey, file)
-                        }
-                        preview={pageData.image}
-                      />
-                    </>
-                  )}
-                  <TextArea
-                    label={
-                      sectionKey === "organization"
-                        ? "Байгууллагын тайлбар"
-                        : "Дэлгэрэнгүй текст"
-                    }
-                    value={
-                      sectionKey === "organization"
-                        ? pageData.description
-                        : pageData.body
-                    }
-                    onChange={(value) =>
-                      updateAboutPage(
-                        sectionKey,
-                        sectionKey === "organization" ? "description" : "body",
-                        value
-                      )
-                    }
-                  />
-                  {sectionKey === "organization" && (
-                    <TextArea
-                      label="Алба, нэгжүүд (мөр бүр нэг нэгж)"
-                      value={safeArray(pageData.departments).join("\n")}
-                      onChange={(value) =>
-                        updateAboutPage(
-                          sectionKey,
-                          "departments",
-                          value
-                            .split("\n")
-                            .map((item) => item.trim())
-                            .filter(Boolean)
-                        )
-                      }
-                    />
-                  )}
-                  <div className="mediaAdminGrid">
-                    <UploadBox
-                      title="Зураг нэмэх"
-                      accept="image/*"
-                      multiple
-                      onUpload={(files) => uploadAboutImages(sectionKey, files)}
-                      preview={pageData.images?.[0]}
-                    />
-                    <UploadBox
-                      title="Видео upload"
-                      accept="video/*"
-                      video
-                      onUpload={(file) => uploadAboutVideo(sectionKey, file)}
-                      preview={pageData.video}
-                    />
-                  </div>
-                  <MediaList
-                    items={pageData.images}
-                    onDelete={(index) => deleteAboutImage(sectionKey, index)}
-                  />
-                  <UrlAdd
-                    label="Зураг URL"
-                    onAdd={(url) =>
-                      updateAboutPage(sectionKey, "images", [
-                        ...safeArray(pageData.images),
-                        url,
-                      ])
-                    }
-                  />
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {tab === "education" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>Боловсролын ажил</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem(
-                    "educationPrograms",
-                    normalizeEducation({ title: "Шинэ хөтөлбөр" })
-                  )
-                }
-              >
-                <Plus size={18} />
-                Хөтөлбөр нэмэх
-              </button>
-            </div>
-            {safeArray(data.educationPrograms).map((program, index) => (
-              <div className="listEditor" key={`program-${index}`}>
-                <div className="formGrid">
-                  <TextField
-                    label="Гарчиг"
-                    value={program.title}
-                    onChange={(value) =>
-                      updateItem("educationPrograms", index, "title", value)
-                    }
-                  />
-                  <TextField
-                    label="Ангилал"
-                    value={program.type}
-                    onChange={(value) =>
-                      updateItem("educationPrograms", index, "type", value)
-                    }
-                  />
-                  <TextField
-                    label="Зорилтот бүлэг"
-                    value={program.audience}
-                    onChange={(value) =>
-                      updateItem("educationPrograms", index, "audience", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Тайлбар"
-                  value={program.desc}
-                  onChange={(value) =>
-                    updateItem("educationPrograms", index, "desc", value)
-                  }
-                />
-                <div className="mediaAdminGrid">
-                  <UploadBox
-                    title="Сургалтын материал"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,image/*"
-                    multiple
-                    document
-                    onUpload={(files) =>
-                      uploadEducationMedia(index, "resources", files, "raw")
-                    }
-                  />
-                  <UploadBox
-                    title="Сургалтын видео"
-                    accept="video/*"
-                    multiple
-                    video
-                    onUpload={(files) =>
-                      uploadEducationMedia(index, "videos", files, "video")
-                    }
-                  />
-                </div>
-                <MediaList
-                  items={program.resources}
-                  document
-                  onDelete={(i) =>
-                    updateItem(
-                      "educationPrograms",
-                      index,
-                      "resources",
-                      safeArray(program.resources).filter((_, n) => n !== i)
-                    )
-                  }
-                />
-                <UrlAdd
-                  label="Материал URL"
-                  onAdd={(url) =>
-                    updateItem("educationPrograms", index, "resources", [
-                      ...safeArray(program.resources),
-                      url,
-                    ])
-                  }
-                />
-                <MediaList
-                  items={program.videos}
-                  video
-                  onDelete={(i) =>
-                    updateItem(
-                      "educationPrograms",
-                      index,
-                      "videos",
-                      safeArray(program.videos).filter((_, n) => n !== i)
-                    )
-                  }
-                />
-                <UrlAdd
-                  label="Видео URL"
-                  onAdd={(url) =>
-                    updateItem("educationPrograms", index, "videos", [
-                      ...safeArray(program.videos),
-                      url,
-                    ])
-                  }
-                />
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("educationPrograms", index)}
-                >
-                  <Trash2 size={17} />
-                  Устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "publications" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>Ном хэвлэл</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem(
-                    "publications",
-                    normalizePublication({
-                      id: createId(),
-                      title: "Шинэ ном хэвлэл",
-                      year: new Date().getFullYear().toString(),
-                      author: "Хэнтий аймгийн музей",
-                      category: "Ном хэвлэл",
-                      published: true,
-                    })
-                  )
-                }
-              >
-                <Plus size={18} />
-                Ном хэвлэл нэмэх
-              </button>
-            </div>
-            {safeArray(data.publications).map((item, index) => (
-              <div className="listEditor" key={item.id || index}>
-                <div className="adminBlockHead">
-                  <h3>{item.title}</h3>
-                  <label className="checkRow compact">
-                    <input
-                      type="checkbox"
-                      checked={item.published !== false}
-                      onChange={(event) =>
-                        updateItem(
-                          "publications",
-                          index,
-                          "published",
-                          event.target.checked
-                        )
-                      }
-                    />
-                    Нийтлэх
-                  </label>
-                </div>
-                <div className="formGrid">
-                  <TextField
-                    label="Гарчиг"
-                    value={item.title}
-                    onChange={(value) =>
-                      updateItem("publications", index, "title", value)
-                    }
-                  />
-                  <TextField
-                    label="Он"
-                    value={item.year}
-                    onChange={(value) =>
-                      updateItem("publications", index, "year", value)
-                    }
-                  />
-                  <TextField
-                    label="Зохиогч / редактор"
-                    value={item.author}
-                    onChange={(value) =>
-                      updateItem("publications", index, "author", value)
-                    }
-                  />
-                  <TextField
-                    label="Ангилал"
-                    value={item.category}
-                    onChange={(value) =>
-                      updateItem("publications", index, "category", value)
-                    }
-                  />
-                  <TextField
-                    label="Sort order"
-                    type="number"
-                    value={item.sortOrder}
-                    onChange={(value) =>
-                      updateItem("publications", index, "sortOrder", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Товч тайлбар"
-                  value={item.desc}
-                  onChange={(value) =>
-                    updateItem("publications", index, "desc", value)
-                  }
-                />
-                <TextArea
-                  label="Дэлгэрэнгүй тайлбар"
-                  value={item.fullDesc}
-                  onChange={(value) =>
-                    updateItem("publications", index, "fullDesc", value)
-                  }
-                />
-                <div className="mediaAdminGrid">
-                  <UploadBox
-                    title="Cover image"
-                    accept="image/*"
-                    onUpload={(file) => uploadPublicationCover(index, file)}
-                    preview={item.coverImage}
-                  />
-                  <UploadBox
-                    title="PDF / DOCX / ZIP / зураг"
-                    accept=".pdf,.doc,.docx,.zip,image/*"
-                    multiple
-                    document
-                    onUpload={(files) => uploadPublicationFiles(index, files)}
-                  />
-                </div>
-                <MediaList
-                  items={safeArray(item.files).map((file) => file.url || file)}
-                  document
-                  onDelete={(fileIndex) =>
-                    updateItem(
-                      "publications",
-                      index,
-                      "files",
-                      safeArray(item.files).filter((_, n) => n !== fileIndex)
-                    )
-                  }
-                />
-                <UrlAdd
-                  label="Файл URL"
-                  onAdd={(url) =>
-                    updateItem("publications", index, "files", [
-                      ...safeArray(item.files),
-                      normalizeFileItem(url),
-                    ])
-                  }
-                />
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("publications", index)}
-                >
-                  <Trash2 size={17} />
-                  Устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "transparency" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>Ил тод байдал</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem(
-                    "transparency",
-                    normalizeTransparency({
-                      id: createId(),
-                      title: "Шинэ ил тод мэдээлэл",
-                      date: new Date().toISOString().slice(0, 10),
-                      category: "Мэдээлэл",
-                      published: true,
-                    })
-                  )
-                }
-              >
-                <Plus size={18} />
-                Мэдээлэл нэмэх
-              </button>
-            </div>
-            {safeArray(data.transparency).map((item, index) => (
-              <div className="listEditor" key={item.id || index}>
-                <div className="adminBlockHead">
-                  <h3>{item.title}</h3>
-                  <label className="checkRow compact">
-                    <input
-                      type="checkbox"
-                      checked={item.published !== false}
-                      onChange={(event) =>
-                        updateItem(
-                          "transparency",
-                          index,
-                          "published",
-                          event.target.checked
-                        )
-                      }
-                    />
-                    Нийтлэх
-                  </label>
-                </div>
-                <div className="formGrid">
-                  <TextField
-                    label="Гарчиг"
-                    value={item.title}
-                    onChange={(value) =>
-                      updateItem("transparency", index, "title", value)
-                    }
-                  />
-                  <TextField
-                    label="Огноо"
-                    type="date"
-                    value={item.date}
-                    onChange={(value) =>
-                      updateItem("transparency", index, "date", value)
-                    }
-                  />
-                  <TextField
-                    label="Ангилал"
-                    value={item.category}
-                    onChange={(value) =>
-                      updateItem("transparency", index, "category", value)
-                    }
-                  />
-                  <TextField
-                    label="Sort order"
-                    type="number"
-                    value={item.sortOrder}
-                    onChange={(value) =>
-                      updateItem("transparency", index, "sortOrder", value)
-                    }
-                  />
-                  <TextField
-                    label="Үндсэн файл URL"
-                    value={item.fileUrl}
-                    onChange={(value) =>
-                      updateItem("transparency", index, "fileUrl", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Тайлбар"
-                  value={item.desc}
-                  onChange={(value) =>
-                    updateItem("transparency", index, "desc", value)
-                  }
-                />
-                <UploadBox
-                  title="Тайлан / санхүү / зарын файл"
-                  accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,image/*"
-                  multiple
-                  document
-                  onUpload={(files) => uploadTransparencyFiles(index, files)}
-                />
-                <MediaList
-                  items={safeArray(item.files).map((file) => file.url || file)}
-                  document
-                  onDelete={(fileIndex) =>
-                    updateItem(
-                      "transparency",
-                      index,
-                      "files",
-                      safeArray(item.files).filter((_, n) => n !== fileIndex)
-                    )
-                  }
-                />
-                <UrlAdd
-                  label="Файл URL"
-                  onAdd={(url) =>
-                    updateItem("transparency", index, "files", [
-                      ...safeArray(item.files),
-                      normalizeFileItem(url),
-                    ])
-                  }
-                />
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("transparency", index)}
-                >
-                  <Trash2 size={17} />
-                  Устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "timeline" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>Товч танилцуулгын timeline слайд</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem(
-                    "timelineSlides",
-                    normalizeTimelineSlide({
-                      year: "Шинэ он",
-                      title: "Шинэ түүхэн үе",
-                      image: museumImages.halls,
-                      desc: "",
-                    })
-                  )
-                }
-              >
-                <Plus size={18} />
-                Слайд нэмэх
-              </button>
-            </div>
-            {safeArray(data.timelineSlides).map((slide, index) => (
-              <div className="listEditor" key={`slide-${index}`}>
-                <div className="formGrid">
-                  <TextField
-                    label="Он / огноо"
-                    value={slide.year}
-                    onChange={(value) =>
-                      updateItem("timelineSlides", index, "year", value)
-                    }
-                  />
-                  <TextField
-                    label="Гарчиг"
-                    value={slide.title}
-                    onChange={(value) =>
-                      updateItem("timelineSlides", index, "title", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Тайлбар"
-                  value={slide.desc}
-                  onChange={(value) =>
-                    updateItem("timelineSlides", index, "desc", value)
-                  }
-                />
-                <UploadBox
-                  title="Слайдын зураг"
-                  accept="image/*"
-                  onUpload={(file) => uploadTimelineImage(index, file)}
-                  preview={slide.image}
-                />
-                <TextField
-                  label="Зураг URL"
-                  value={slide.image}
-                  onChange={(value) =>
-                    updateItem("timelineSlides", index, "image", value)
-                  }
-                />
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("timelineSlides", index)}
-                >
-                  <Trash2 size={17} />
-                  Слайд устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "seo" && (
-          <div className="adminGrid">
-            <div className="adminBlock">
-              <h2>SEO тохиргоо</h2>
-              <TextField
-                label="SEO title"
-                value={data.seo.title}
-                onChange={(value) => updateNested("seo", "title", value)}
-              />
-              <TextArea
-                label="Meta description"
-                value={data.seo.description}
-                onChange={(value) => updateNested("seo", "description", value)}
-              />
-              <TextArea
-                label="Keywords"
-                value={data.seo.keywords}
-                onChange={(value) => updateNested("seo", "keywords", value)}
-              />
-            </div>
-            <div className="adminBlock">
-              <h2>Social preview</h2>
-              <TextField
-                label="Open Graph title"
-                value={data.seo.ogTitle}
-                onChange={(value) => updateNested("seo", "ogTitle", value)}
-              />
-              <TextArea
-                label="Open Graph description"
-                value={data.seo.ogDescription}
-                onChange={(value) =>
-                  updateNested("seo", "ogDescription", value)
-                }
-              />
-              <UploadBox
-                title="Social preview зураг"
-                accept="image/*"
-                onUpload={uploadSeoImage}
-                preview={data.seo.ogImage}
-              />
-              <TextField
-                label="Social preview image URL"
-                value={data.seo.ogImage}
-                onChange={(value) => updateNested("seo", "ogImage", value)}
-              />
-            </div>
-          </div>
-        )}
-
-        {tab === "arvr" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>VR/AR үзмэр медиа</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem(
-                    "arVrItems",
-                    normalizeArVr({ title: "Шинэ VR/AR үзмэр" })
-                  )
-                }
-              >
-                <Plus size={18} />
-                Үзмэр нэмэх
-              </button>
-            </div>
-            {safeArray(data.arVrItems).map((item, index) => (
-              <div className="listEditor" key={`arvr-${index}`}>
-                <div className="formGrid">
-                  <TextField
-                    label="Гарчиг"
-                    value={item.title}
-                    onChange={(value) =>
-                      updateItem("arVrItems", index, "title", value)
-                    }
-                  />
-                  <TextField
-                    label="Төрөл"
-                    value={item.type}
-                    onChange={(value) =>
-                      updateItem("arVrItems", index, "type", value)
-                    }
-                  />
-                </div>
-                <TextArea
-                  label="Тайлбар"
-                  value={item.desc}
-                  onChange={(value) =>
-                    updateItem("arVrItems", index, "desc", value)
-                  }
-                />
-                <TextField
-                  label="360 зураг / 360 видео / VR/AR / YouTube / Cloudinary URL"
-                  value={item.url}
-                  onChange={(value) =>
-                    updateItem("arVrItems", index, "url", value)
-                  }
-                />
-                <TextField
-                  label="Fallback video URL"
-                  value={item.fallbackVideo}
-                  onChange={(value) =>
-                    updateItem("arVrItems", index, "fallbackVideo", value)
-                  }
-                />
-                <div className="mediaAdminGrid three">
-                  <UploadBox
-                    title="Thumbnail зураг"
-                    accept="image/*"
-                    onUpload={(file) =>
-                      uploadArVrMedia(index, "thumbnail", file, "image")
-                    }
-                    preview={item.thumbnail}
-                  />
-                  <UploadBox
-                    title="360/VR видео"
-                    accept="video/*"
-                    onUpload={(file) =>
-                      uploadArVrMedia(index, "url", file, "video")
-                    }
-                    video
-                  />
-                  <UploadBox
-                    title="AR model/document"
-                    accept=".glb,.gltf,.usdz,.obj,.fbx,.zip,.pdf"
-                    onUpload={(file) =>
-                      uploadArVrMedia(index, "url", file, "raw")
-                    }
-                    document
-                  />
-                </div>
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("arVrItems", index)}
-                >
-                  <Trash2 size={17} />
-                  Устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "news" && (
-          <div className="adminBlock">
-            <div className="adminBlockHead">
-              <h2>Мэдээ</h2>
-              <button
-                className="primaryButton"
-                onClick={() =>
-                  addItem("news", {
-                    title: "Шинэ мэдээ",
-                    desc: "",
-                    date: new Date().toISOString().slice(0, 10),
-                  })
-                }
-              >
-                <Plus size={18} />
-                Мэдээ нэмэх
-              </button>
-            </div>
-            {safeArray(data.news).map((item, index) => (
-              <div className="listEditor" key={`news-${index}`}>
-                <TextField
-                  label="Гарчиг"
-                  value={item.title}
-                  onChange={(value) =>
-                    updateItem("news", index, "title", value)
-                  }
-                />
-                <TextField
-                  label="Огноо"
-                  type="date"
-                  value={item.date}
-                  onChange={(value) => updateItem("news", index, "date", value)}
-                />
-                <TextArea
-                  label="Тайлбар"
-                  value={item.desc}
-                  onChange={(value) => updateItem("news", index, "desc", value)}
-                />
-                <button
-                  className="dangerButton"
-                  onClick={() => deleteItem("news", index)}
-                >
-                  <Trash2 size={17} />
-                  Устгах
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {tab === "tickets" && (
-          <div className="adminStack">
-            <div className="adminBlock">
-              <div className="adminBlockHead">
-                <div>
-                  <span className="sectionKicker">Тасалбарын тохиргоо</span>
-                  <h2>Тасалбар ба төлбөр</h2>
-                </div>
-                <button
-                  className="primaryButton"
-                  onClick={() => exportOrdersCsv(ticketOrders)}
-                >
-                  <Download size={18} />
-                  CSV экспорт
-                </button>
-              </div>
-
-              <div className="paymentModeGrid">
-                <label
-                  className={
-                    data.paymentSettings.mode === "demo"
-                      ? "modeCard active"
-                      : "modeCard"
-                  }
-                >
-                  <input
-                    type="radio"
-                    name="paymentMode"
-                    checked={data.paymentSettings.mode !== "live"}
-                    onChange={() => updatePaymentMode("demo")}
-                  />
-                  <span>Гараар баталгаажуулах</span>
-                  <p>
-                    Зочин захиалга илгээнэ. Төлбөрийг касс дээр эсвэл
-                    шилжүүлгээр хүлээн авсны дараа админ «Төлсөн» болгоход
-                    цахим тасалбар идэвхжинэ.
-                  </p>
-                </label>
-                <label
-                  className={
-                    data.paymentSettings.mode === "live"
-                      ? "modeCard active"
-                      : "modeCard"
-                  }
-                >
-                  <input
-                    type="radio"
-                    name="paymentMode"
-                    checked={data.paymentSettings.mode === "live"}
-                    onChange={() => updatePaymentMode("live")}
-                  />
-                  <span>QPay Live</span>
-                  <p>
-                    Backend/serverless endpoint болон merchant env credentials
-                    холбосны дараа идэвхжинэ. Нууц мэдээлэл frontend-д
-                    хадгалахгүй.
-                  </p>
-                </label>
-              </div>
-
-              <div className="adminSubHead">
-                <h3>Тасалбарын төрөл</h3>
-                <button className="ghostButton" onClick={addTicketTypeSetting}>
-                  <Plus size={17} />
-                  Төрөл нэмэх
-                </button>
-              </div>
-              <div className="ticketTypeEditor">
-                {ticketTypes.map((ticketType, index) => (
-                  <div className="ticketTypeRow" key={ticketType.id || index}>
-                    <TextField
-                      label="Нэр"
-                      value={ticketType.name}
-                      onChange={(value) =>
-                        updateTicketTypeSetting(index, "name", value)
-                      }
-                    />
-                    <TextField
-                      label="Үнэ (MNT)"
-                      type="number"
-                      value={ticketType.price}
-                      onChange={(value) =>
-                        updateTicketTypeSetting(index, "price", value)
-                      }
-                    />
-                    <TextField
-                      label="Тайлбар"
-                      value={ticketType.description}
-                      onChange={(value) =>
-                        updateTicketTypeSetting(index, "description", value)
-                      }
-                    />
-                    <button
-                      className="dangerMini"
-                      onClick={() => deleteTicketTypeSetting(index)}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="adminGrid">
-              <div className="adminBlock">
-                <div className="adminBlockHead">
-                  <div>
-                    <span className="sectionKicker">Шинэ захиалга</span>
-                    <h2>Мэдэгдэл</h2>
-                  </div>
-                  <button
-                    className="ghostButton"
-                    onClick={requestBrowserNotifications}
-                  >
-                    <Bell size={17} />
-                    {browserNotifyEnabled
-                      ? "Browser notification идэвхтэй"
-                      : "Browser notification асаах"}
-                  </button>
-                </div>
-                <div className="notificationList">
-                  {ticketNotifications.length ? (
-                    ticketNotifications.slice(0, 8).map((notification) => (
-                      <article
-                        className={
-                          notification.read
-                            ? "notificationCard"
-                            : "notificationCard unread"
-                        }
-                        key={notification.id}
-                      >
-                        <div>
-                          <strong>{notification.title}</strong>
-                          <span>
-                            {notification.customerName} •{" "}
-                            {notification.ticketType} • {notification.quantity}ш
-                          </span>
-                          <p>
-                            {notification.contact} •{" "}
-                            {Number(
-                              notification.totalAmount || 0
-                            ).toLocaleString()}{" "}
-                            MNT •{" "}
-                            {paymentStatusLabel(notification.paymentStatus)}
-                          </p>
-                          <time>{formatDate(notification.createdAt)}</time>
-                        </div>
-                        {!notification.read && (
-                          <button
-                            className="ghostButton"
-                            onClick={() =>
-                              markNotificationRead(notification.id)
-                            }
-                          >
-                            Уншсан
-                          </button>
-                        )}
-                      </article>
-                    ))
-                  ) : (
-                    <EmptyState title="Одоогоор шинэ мэдэгдэл алга." />
-                  )}
-                </div>
-              </div>
-
-              <div className="adminBlock">
-                <h2>Төлбөрийн төлөв</h2>
-                <div className="statusGrid">
-                  <Status
-                    label="Хүлээгдэж буй"
-                    value={
-                      ticketOrders.filter(
-                        (order) =>
-                          paymentStatusKey(
-                            order.paymentStatus || order.status
-                          ) === "pending"
-                      ).length
-                    }
-                  />
-                  <Status
-                    label="Төлөгдсөн"
-                    value={
-                      ticketOrders.filter(
-                        (order) =>
-                          paymentStatusKey(
-                            order.paymentStatus || order.status
-                          ) === "paid"
-                      ).length
-                    }
-                  />
-                  <Status
-                    label="Цуцалсан"
-                    value={
-                      ticketOrders.filter(
-                        (order) =>
-                          paymentStatusKey(
-                            order.paymentStatus || order.status
-                          ) === "cancelled"
-                      ).length
-                    }
-                  />
-                  <Status
-                    label="Нийт дүн"
-                    value={`${ticketOrders
-                      .reduce(
-                        (sum, order) => sum + Number(order.totalAmount || 0),
-                        0
-                      )
-                      .toLocaleString()} MNT`}
-                  />
-                </div>
-                <p className="adminHint">
-                  QPay Live горимд бодит invoice, payment check, webhook нь
-                  backend/serverless function дээр хэрэгжинэ.
-                </p>
-              </div>
-            </div>
-
-            <div className="adminBlock">
-              <div className="adminBlockHead">
-                <div>
-                  <span className="sectionKicker">Захиалгууд</span>
-                  <h2>Тасалбарын захиалга</h2>
-                </div>
-                <div className="filterTabs">
-                  {[
-                    ["all", "Бүгд"],
-                    ["pending", "Хүлээгдэж буй"],
-                    ["paid", "Төлөгдсөн"],
-                    ["cancelled", "Цуцалсан"],
-                  ].map(([key, label]) => (
-                    <button
-                      key={key}
-                      className={ticketFilter === key ? "active" : ""}
-                      onClick={() => setTicketFilter(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="requestList">
-                {filteredTicketOrders.length ? (
-                  filteredTicketOrders.map((request) => (
-                    <article className="requestCard orderCard" key={request.id}>
-                      <div>
-                        <strong>{request.name || "Нэргүй захиалагч"}</strong>
-                        <span>
-                          {request.ticketType} •{" "}
-                          {request.quantity || request.guests}ш •{" "}
-                          {Number(request.totalAmount || 0).toLocaleString()}{" "}
-                          {request.currency || "MNT"}
-                        </span>
-                        <p>
-                          {request.phone || "утасгүй"}{" "}
-                          {request.email ? `• ${request.email}` : ""} •{" "}
-                          {request.date || "огноо сонгоогүй"}
-                        </p>
-                        <em>
-                          ID: {request.id} •{" "}
-                          {request.source === "local"
-                            ? "localStorage fallback"
-                            : "Firebase/local sync"}{" "}
-                          •{" "}
-                          {paymentStatusLabel(
-                            request.paymentStatus || request.status
-                          )}
-                        </em>
-                        {request.note && <em>{request.note}</em>}
-                      </div>
-                      <div className="requestActions">
-                        <span
-                          className={`statusPill ${paymentStatusKey(
-                            request.paymentStatus || request.status
-                          )}`}
-                        >
-                          {paymentStatusLabel(
-                            request.paymentStatus || request.status
-                          )}
-                        </span>
-                        {paymentStatusKey(
-                          request.paymentStatus || request.status
-                        ) !== "paid" && (
-                          <button
-                            className="primaryButton"
-                            onClick={() => markTicketPaid(request.id)}
-                          >
-                            <CheckCircle2 size={17} />
-                            Төлөгдсөн
-                          </button>
-                        )}
-                        {paymentStatusKey(
-                          request.paymentStatus || request.status
-                        ) !== "cancelled" && (
-                          <button
-                            className="ghostButton"
-                            onClick={() => cancelTicketOrder(request.id)}
-                          >
-                            Цуцлах
-                          </button>
-                        )}
-                        <button
-                          className="dangerMini"
-                          onClick={() =>
-                            deleteItem(
-                              "ticketRequests",
-                              ticketOrders.findIndex(
-                                (order) => order.id === request.id
-                              )
-                            )
-                          }
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    </article>
-                  ))
-                ) : (
-                  <EmptyState title="Энэ төлөвтэй захиалга одоогоор алга." />
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === "media" && (
-          <div className="adminBlock">
-            <h2>Media library</h2>
-            <p className="adminHint">
-              Танхим, үзмэр, боловсрол, ном хэвлэл, ил тод байдал, VR/AR хэсэгт
-              ашиглаж буй бүх медиа холбоос.
-            </p>
-            <MediaLibrary data={data} />
-          </div>
-        )}
-
-        {tab === "backup" && (
-          <div className="adminBlock">
-            <h2>Backup ба сэргээх</h2>
-            <div className="backupActions">
-              <button className="primaryButton" onClick={createBackup}>
-                <Database size={18} />
-                Browser backup
-              </button>
-              <button className="ghostButton" onClick={restoreBackup}>
-                <FileUp size={18} />
-                Backup сэргээх
-              </button>
-              <button className="ghostButton" onClick={downloadBackup}>
-                <Download size={18} />
-                JSON татах
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-    </main>
-  );
-}
-
-function MediaEditor({
-  title,
-  scope,
-  indexes,
-  item,
-  uploadMedia,
-  deleteMedia,
-  addUrlMedia,
-  sidePhotos = false,
-}) {
-  const upload = (field, type) => (files) =>
-    uploadMedia(...indexes, field, files, type);
-  const remove = (field) => (index) =>
-    deleteMedia(scope, indexes, field, index);
-  const addUrl = (field) => (url) => addUrlMedia(scope, indexes, field, url);
-
-  return (
-    <div className="mediaEditorBlock">
-      <h3>{title}</h3>
-      <div className="mediaAdminGrid three">
-        <UploadBox
-          title="Зураг"
-          accept="image/*"
-          multiple
-          preview={item.images?.[0]}
-          onUpload={upload("images", "image")}
-        />
-        <UploadBox
-          title="Видео"
-          accept="video/*"
-          multiple
-          video
-          onUpload={upload("videos", "video")}
-        />
-        <UploadBox
-          title="Аудио"
-          accept="audio/*"
-          multiple
-          audio
-          onUpload={upload("audios", "video")}
-        />
-        <UploadBox
-          title="Баримт бичиг"
-          accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,image/*"
-          multiple
-          document
-          onUpload={upload("documents", "raw")}
-        />
-        {sidePhotos && (
-          <UploadBox
-            title="4 талын зураг"
-            accept="image/*"
-            multiple
-            preview={item.sidePhotos?.[0]}
-            onUpload={upload("sidePhotos", "image")}
-          />
-        )}
-      </div>
-      <MediaList items={item.images} onDelete={remove("images")} />
-      <UrlAdd label="Зураг URL" onAdd={addUrl("images")} />
-      {sidePhotos && (
-        <>
-          <MediaList items={item.sidePhotos} onDelete={remove("sidePhotos")} />
-          <UrlAdd label="4 талын зураг URL" onAdd={addUrl("sidePhotos")} />
-        </>
-      )}
-      <MediaList items={item.videos} video onDelete={remove("videos")} />
-      <UrlAdd label="Видео URL" onAdd={addUrl("videos")} />
-      <MediaList items={item.audios} audio onDelete={remove("audios")} />
-      <UrlAdd label="Аудио URL" onAdd={addUrl("audios")} />
-      <MediaList
-        items={item.documents}
-        document
-        onDelete={remove("documents")}
-      />
-      <UrlAdd label="Баримт бичиг URL" onAdd={addUrl("documents")} />
-    </div>
-  );
-}
-
-function AdminMetric({ label, value, icon: Icon }) {
-  return (
-    <div className="adminMetric">
-      <Icon size={22} />
-      <strong>{value}</strong>
-      <span>{label}</span>
-    </div>
-  );
-}
-
-function Status({ label, value }) {
-  return (
-    <div className="statusItem">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function collectMediaItems(data) {
-  const items = [];
-  const push = (url, type, owner) => {
-    if (!url) return;
-    items.push({ url, type, owner });
-  };
-
-  push(data.logo, "image", "Logo");
-  push(data.heroImage, "image", "Home hero");
-  push(data.hallsHeroImage, "image", "Halls hero");
-  push(data.educationHeroImage, "image", "Education hero");
-  push(data.arVrHeroImage, "image", "VR/AR hero");
-  push(data.seo?.ogImage, "image", "SEO preview");
-
-  Object.values(data.aboutPages || {}).forEach((page) => {
-    push(page.image, "image", page.title);
-    push(page.video, "video", page.title);
-    safeArray(page.images).forEach((url) => push(url, "image", page.title));
-  });
-
-  safeArray(data.timelineSlides).forEach((slide) =>
-    push(slide.image, "image", slide.title)
-  );
-  safeArray(data.educationPrograms).forEach((program) => {
-    safeArray(program.resources).forEach((url) =>
-      push(url, "document", program.title)
-    );
-    safeArray(program.videos).forEach((url) =>
-      push(url, "video", program.title)
-    );
-  });
-  safeArray(data.arVrItems).forEach((item) => {
-    push(item.thumbnail, "image", item.title);
-    push(item.url, item.type || "VR/AR", item.title);
-    push(item.fallbackVideo, "video", item.title);
-  });
-  safeArray(data.publications).forEach((item) => {
-    push(item.coverImage, "image", item.title);
-    safeArray(item.files).forEach((file) =>
-      push(file.url || file, "document", item.title)
-    );
-  });
-  safeArray(data.transparency).forEach((item) => {
-    push(item.fileUrl, "document", item.title);
-    safeArray(item.files).forEach((file) =>
-      push(file.url || file, "document", item.title)
-    );
-  });
-  safeArray(data.floors).forEach((floor) => {
-    push(floor.image, "image", floor.title);
-    safeArray(floor.videos).forEach((url) => push(url, "video", floor.title));
-    safeArray(floor.halls).forEach((hall) => {
-      [...safeArray(hall.images), ...safeArray(hall.sidePhotos)].forEach(
-        (url) => push(url, "image", hall.title)
-      );
-      safeArray(hall.videos).forEach((url) => push(url, "video", hall.title));
-      safeArray(hall.audios).forEach((url) => push(url, "audio", hall.title));
-      safeArray(hall.documents).forEach((url) =>
-        push(url, "document", hall.title)
-      );
-      safeArray(hall.exhibits).forEach((exhibit) => {
-        [
-          ...safeArray(exhibit.images),
-          ...safeArray(exhibit.sidePhotos),
-        ].forEach((url) => push(url, "image", exhibit.title));
-        safeArray(exhibit.videos).forEach((url) =>
-          push(url, "video", exhibit.title)
-        );
-        safeArray(exhibit.audios).forEach((url) =>
-          push(url, "audio", exhibit.title)
-        );
-        safeArray(exhibit.documents).forEach((url) =>
-          push(url, "document", exhibit.title)
-        );
-      });
-    });
-  });
-
-  const seen = new Set();
-  return items.filter((item) => {
-    if (!item.url || seen.has(item.url)) return false;
-    seen.add(item.url);
-    return true;
-  });
-}
-
-function MediaLibrary({ data }) {
-  const items = collectMediaItems(data);
-  if (!items.length)
-    return <EmptyState title="Одоогоор медиа бүртгэгдээгүй байна." />;
-
-  return (
-    <div className="mediaLibraryGrid">
-      {items.map((item, index) => (
-        <a
-          href={item.url}
-          target="_blank"
-          rel="noreferrer"
-          key={`${item.url}-${index}`}
-        >
-          {item.type === "image" ? (
-            <img src={item.url} alt={item.owner} />
-          ) : item.type === "video" ? (
-            <Video size={26} />
-          ) : item.type === "audio" ? (
-            <Music size={26} />
-          ) : (
-            <FileText size={26} />
-          )}
-          <strong>{item.type}</strong>
-          <span>{item.owner}</span>
-        </a>
-      ))}
     </div>
   );
 }
@@ -6591,106 +4433,23 @@ function TextArea({ label, value, onChange }) {
   );
 }
 
-function UploadBox({
-  title,
-  accept,
-  onUpload,
-  preview,
-  video = false,
-  audio = false,
-  document = false,
-  multiple = false,
-}) {
-  const id = useId();
-  const Icon = document ? FileText : audio ? Music : video ? Video : ImageIcon;
-
-  return (
-    <label className="uploadBox" htmlFor={id}>
-      <input
-        id={id}
-        type="file"
-        accept={accept}
-        multiple={multiple}
-        onChange={(event) => {
-          const files = event.target.files;
-          onUpload(multiple ? files : files?.[0]);
-          event.target.value = "";
-        }}
-      />
-      {preview ? (
-        video ? (
-          <video src={preview} muted playsInline />
-        ) : (
-          <img src={preview} alt={title} />
-        )
-      ) : (
-        <span className="uploadIcon">
-          <Icon size={24} />
-        </span>
-      )}
-      <strong>{title}</strong>
-      <small>
-        <Upload size={14} />
-        {multiple ? "Олон файл сонгох" : "Файл сонгох"}
-      </small>
-    </label>
-  );
-}
-
-function UrlAdd({ label, onAdd }) {
-  const [url, setUrl] = useState("");
-
-  return (
-    <div className="urlAdd">
-      <input
-        value={url}
-        placeholder={label}
-        onChange={(event) => setUrl(event.target.value)}
-      />
-      <button
-        onClick={() => {
-          onAdd(url);
-          setUrl("");
-        }}
-      >
-        <Plus size={16} />
-        URL
-      </button>
-    </div>
-  );
-}
-
-function MediaList({
-  items,
-  onDelete,
-  video = false,
-  audio = false,
-  document = false,
-}) {
-  const list = safeArray(items);
-  if (!list.length) return null;
-
-  return (
-    <div className="mediaList">
-      {list.map((item, index) => (
-        <div
-          className={document || audio ? "mediaChip fileChip" : "mediaChip"}
-          key={`${item}-${index}`}
-        >
-          {video ? (
-            <video src={item} muted playsInline />
-          ) : audio ? (
-            <Music size={22} />
-          ) : document ? (
-            <FileText size={22} />
-          ) : (
-            <img src={item} alt={`media-${index + 1}`} />
-          )}
-          <button onClick={() => onDelete(index)} aria-label="Устгах">
-            <Trash2 size={15} />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
+export {
+  cdnImage,
+  EmptyState,
+  safeArray,
+  textValue,
+  normalizeArVr,
+  museumImages,
+  normalizeTimelineSlide,
+  normalizeTransparency,
+  normalizeFileItem,
+  normalizePublication,
+  normalizeEducation,
+  exhibitPublicUrl,
+  qrUrl,
+  TextArea,
+  TextField,
+  createId,
+  normalizeTicketType,
+  paymentStatusKey,
+};

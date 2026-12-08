@@ -3160,3 +3160,229 @@ a.brand {
   opacity: 0.6;
   font-size: 0.8rem;
 }
+
+/* Хэл сонгох */
+.langSwitch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 3px;
+  border: 1px solid rgba(255, 250, 240, 0.24);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.langSwitch button {
+  min-width: 38px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: rgba(255, 248, 232, 0.8);
+  background: transparent;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.langSwitch button.active {
+  color: #16100a;
+  background: var(--gold-2);
+}
+
+.langSwitch button:focus-visible {
+  outline: 2px solid var(--gold-2);
+  outline-offset: 2px;
+}
+
+/* Ажлын цаг, холбоо барих мөр */
+.infoStrip {
+  width: min(1120px, calc(100% - 36px));
+  margin: -54px auto 0;
+  position: relative;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgba(255, 250, 240, 0.14);
+  box-shadow: var(--shadow);
+}
+
+.infoStrip + .metricBand {
+  margin-top: 18px;
+}
+
+.infoItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px 22px;
+  color: #fff8e8;
+  background: #1c1a17;
+}
+
+.infoItem svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--gold-2);
+}
+
+.infoItem span {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--gold-2);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.infoItem strong,
+.infoItem a {
+  display: block;
+  color: #fff8e8;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-decoration: none;
+}
+
+.infoItem a:hover {
+  color: var(--gold-2);
+}
+
+.socialLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+/* Үзэсгэлэн */
+.exhibitionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 22px;
+}
+
+.exhibitionCard {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--soft-shadow);
+}
+
+.exhibitionCard img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  display: block;
+  object-fit: cover;
+}
+
+.exhibitionCard > div {
+  display: grid;
+  gap: 8px;
+  padding: 20px 22px 24px;
+}
+
+.exhibitionCard h3 {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.3rem;
+}
+
+.exhibitionCard time {
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.exhibitionCard p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.statusChip {
+  justify-self: start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #fff;
+  background: var(--teal);
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.statusChip.upcoming {
+  background: var(--gold);
+}
+
+/* Видео ба хөтөч */
+.introGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.introGrid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.introVideo {
+  overflow: hidden;
+  border-radius: 8px;
+  background: #000;
+  box-shadow: var(--soft-shadow);
+  aspect-ratio: 16 / 9;
+}
+
+.introVideo iframe {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: 0;
+}
+
+.guideBox {
+  display: grid;
+  gap: 10px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.guideBox h3 {
+  margin: 0 0 6px;
+}
+
+@media (max-width: 860px) {
+  .introGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .langSwitch button {
+    min-width: 34px;
+    padding: 0 6px;
+  }
+}
+
+.englishFields {
+  border: 1px dashed rgba(127, 127, 127, 0.4);
+  border-radius: 12px;
+  padding: 12px 14px 4px;
+  margin: 10px 0;
+  display: grid;
+  gap: 10px;
+}
+.englishFields legend {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0 6px;
+  opacity: 0.75;
+}
